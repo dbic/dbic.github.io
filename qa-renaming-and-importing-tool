@@ -1,0 +1,1072 @@
+#!/usr/bin/env python3
+# =============================================================================
+# qa-renaming-and-importing-tool (formerly normalize-qa-names)
+#
+# Gives every QA report PDF on the website one file-name form:
+#
+#       YYYYMMDD_32ch.pdf   YYYYMMDD_64ch.pdf      (in assets/dbic/docs/qa_reports/YYYY/)
+#
+# The names on the imported site were typed by hand and come in many styles
+# (01032019.pdf, 01-17-2022.pdf, 0801202332ch.pdf, 11202023-32ch.pdf, 41023_32ch.pdf,
+# 3312025_32ch.pdf, 04012024-_32ch.pdf, ...). Run this from the root of the website
+# repository. It reads the date and the coil from each name (trying every sensible
+# reading, with the year folder as a constraint), and uses the pages' own link text
+# ("Feb 15, 2021") and the coil headings of the year pages as a cross-check and to settle
+# what the name alone cannot. For a file with no coil in its name, the QA processing folders
+# (dbic-qa/32CH/<date>, dbic-qa/64CH/<date>; give --qa-root) say which coil it is: an identical
+# file there decides it, and so does a date on which only one coil was run. Every file gets
+# _32ch or _64ch; what is only assumed is listed. What it cannot settle it reports.
+#
+#     python qa-renaming-and-importing-tool        # preview: the plan and the problems; nothing changes
+#     python qa-renaming-and-importing-tool --script fix.sh    # also write the git mv commands (and link fixes) for review
+#     python qa-renaming-and-importing-tool --apply            # rename with "git mv" and fix the links in the pages
+#
+# Needs Python 3.8 or newer and git. It never deletes a file and never overwrites one.
+# =============================================================================
+import argparse
+import contextlib
+import csv
+import datetime
+import hashlib
+import io
+import shutil
+import re
+import subprocess
+import sys
+from collections import Counter, defaultdict, OrderedDict
+from pathlib import Path
+
+DIR = "assets/dbic/docs/qa_reports"
+PAGES = "research_infrastructure/qa_20*.md"
+MONTHS = {m: i + 1 for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())}
+PROG = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else "qa-renaming-and-importing-tool"        # the name this program was run under, for the instructions it prints
+CANON_RX = re.compile(r"^(\d{4})(\d{2})(\d{2})(?:_(32|64)ch)?\.pdf$")
+COIL_RX = re.compile(r"[-_ ]*(32|64)[-_ ]*ch", re.I)
+LINK_RX = re.compile(r"\[([^\]]*)\]\(([^)\s]*assets/dbic/docs/qa_reports/[^)\s]*\.pdf)\)", re.I)
+TEXT_FILES = ("*.md", "*.html", "*.yml", "*.yaml", "*.csv")
+OK_STATUSES = ("OK", "RENAME", "RENAME (page)", "RENAME (archive)", "RENAME (pdf text)", "OVERRIDE")
+
+
+def die(msg):
+    print("ERROR: %s" % msg, file=sys.stderr)
+    sys.exit(2)
+
+
+def readable(d):
+    return "%s %d, %d" % (list(MONTHS)[d.month - 1], d.day, d.year)
+
+
+# ----------------------------------------------------------------------------- reading a name
+def date_candidates(digits):
+    """All calendar dates that the digits can be read as: month-day-year or year-month-day, with or without zero padding."""
+    out, n = set(), len(digits)
+    for yw in (4, 2):
+        for mw in (1, 2):
+            for dw in (1, 2):
+                if mw + dw + yw != n:
+                    continue
+                for order in ("mdy", "ymd"):
+                    if order == "ymd" and yw != 4:
+                        continue
+                    try:
+                        if order == "mdy":
+                            m, d, y = int(digits[:mw]), int(digits[mw:mw + dw]), int(digits[mw + dw:])
+                        else:
+                            y, m, d = int(digits[:4]), int(digits[4:4 + mw]), int(digits[4 + mw:])
+                        y = y if yw == 4 else 2000 + y
+                        if 1990 <= y <= 2099:
+                            out.add(datetime.date(y, m, d))
+                    except ValueError:
+                        pass
+    return out
+
+
+def parse_name(stem):
+    """(coil or None, set of possible dates) read from a file name without its extension."""
+    m = COIL_RX.search(stem)
+    coil = m.group(1) if m else None
+    rest = stem[:m.start()] + stem[m.end():] if m else stem
+    groups = re.findall(r"\d+", rest)
+    if len(groups) == 1:
+        return coil, date_candidates(groups[0])
+    if len(groups) == 3:                                              # 01-17-2022, 2022-01-17
+        out = set()
+        for order in ("mdy", "ymd"):
+            try:
+                a, b, c = (int(g) for g in groups)
+                m_, d_, y_ = (a, b, c) if order == "mdy" else (b, c, a)
+                y_ = y_ + 2000 if y_ < 100 else y_
+                if 1990 <= y_ <= 2099:
+                    out.add(datetime.date(y_, m_, d_))
+            except ValueError:
+                pass
+        return coil, out
+    return coil, set()
+
+
+# ----------------------------------------------------------------------------- what the pages say
+def read_pages(root, pattern):
+    """{repo-relative pdf path: [(page, coil from the heading or None, date from the link text or None)]}, and the text of each page."""
+    evidence, texts = defaultdict(list), {}
+    for p in sorted(root.glob(pattern)):
+        text = p.read_bytes().decode("utf-8")
+        texts[p] = text
+        coil = None
+        for line in text.replace("\r\n", "\n").split("\n"):
+            h = re.match(r"^#{1,6}\s+(32|64)-channel\b", line)
+            if h:
+                coil = h.group(1)
+            elif re.match(r"^#{1,6}\s+", line):
+                coil = None
+            for m in LINK_RX.finditer(line):
+                path = re.sub(r"^.*?(assets/dbic/docs/qa_reports/)", r"\1", m.group(2))
+                t = re.match(r"^([A-Z][a-z]{2}) (\d{1,2}), (\d{4})$", m.group(1).strip())
+                date = None
+                if t and t.group(1) in MONTHS:
+                    try:
+                        date = datetime.date(int(t.group(3)), MONTHS[t.group(1)], int(t.group(2)))
+                    except ValueError:
+                        pass
+                evidence[path].append((p.name, coil, date))
+    return evidence, texts
+
+
+# ----------------------------------------------------------------------------- the QA processing folders
+ARCHIVE_PATTERNS = {"32": "dbic-qa/32CH/*/results/{series}/*_32ch.pdf", "64": "dbic-qa/64CH/*/results/{series}/*_64ch.pdf"}      # as in pack-up-plots; the website publishes the boldp2 series only
+
+
+def old_folder_date(name):
+    """YYYYMMDD from a folder of the old archive, named MMDDYYYY (or None if it is not a date)."""
+    if not re.match(r"^\d{8}$", name):
+        return None
+    c = date_candidates(name)
+    return sorted(c)[0].strftime("%Y%m%d") if len(c) == 1 else None
+
+
+class Archive(object):
+    """The QA processing folders: the dated folders (a run happened), the result PDFs (by content, by date, by coil and date), and stray PDFs.
+    Two layouts are read: the current one (dbic-qa/<coil>CH/<date>/results/<series>/*_<coil>ch.pdf, under qa_root) and, if given, the old
+    archive from before the processing switch (<coil>CH/<MMDDYYYY>/<series>/result/<MMDDYYYY>[-<coil>CH].pdf, under old_root)."""
+
+    def __init__(self, qa_root=None, series="boldp2", old_root=None):
+        self.root = Path(qa_root) if qa_root else None
+        self.old_root = Path(old_root) if old_root else None
+        self.series = series
+        self.by_hash, self.by_cd = defaultdict(list), defaultdict(list)
+        self.by_date = defaultdict(set)                                 # date -> coils that have a dated folder (or a result) for it
+        self.folders = {}                                               # (coil, date) -> the dated folder (the current layout wins over the old one)
+        self.strays = []                                                # (pdf path, what is wrong)
+        self.src = {}                                                   # str(result path) -> "new" or "old"
+        self.new_folders, self.old_folders = {}, {}
+        self.new_by_cd, self.old_by_cd = defaultdict(list), defaultdict(list)
+        if self.root:
+            self._scan_new()
+        if self.old_root:
+            self._scan_old()
+        self.count = sum(len(v) for v in self.by_cd.values())
+        starts = sorted(d for (c, d) in self.by_cd)
+        self.result_start = starts[0] if starts else None               # when the result PDFs begin
+
+    def rel(self, path):
+        for root, label in ((self.root, ""), (self.old_root, "[old archive] ")):
+            if root:
+                try:
+                    return label + str(Path(path).relative_to(root))
+                except ValueError:
+                    pass
+        return str(path)
+
+    def _scan_new(self):
+        for coil in ARCHIVE_PATTERNS:
+            top = self.root / "dbic-qa" / ("%sCH" % coil)
+            if top.is_dir():
+                for f in sorted(top.iterdir()):
+                    if f.is_dir() and re.match(r"^\d{8}$", f.name):
+                        self.folders[(coil, f.name)] = self.new_folders[(coil, f.name)] = f
+                        self.by_date[f.name].add(coil)
+        for coil in ARCHIVE_PATTERNS:                                   # every PDF below a coil's folder should be where, and what, its folder says
+            top = self.root / "dbic-qa" / ("%sCH" % coil)
+            for p in sorted(top.rglob("*.pdf")) if top.is_dir() else []:
+                rel = p.relative_to(top).parts
+                if len(rel) == 4 and rel[1] == "results" and rel[2] != self.series and re.match(r"^\d{8}$", rel[0]):
+                    continue                                            # another series (bold10, bold77, boldp2s4, ...): the website does not publish those
+                m = re.match(r"^(\d{8}).*_(32|64)ch\.pdf$", p.name)
+                if len(rel) != 4 or rel[1:3] != ("results", self.series) or not re.match(r"^\d{8}$", rel[0]):
+                    self.strays.append((p, "is not in <date>/results/%s/ (so pack-up-plots would not find it)" % self.series))
+                elif not m:
+                    self.strays.append((p, "does not have the name <date>..._%sch.pdf" % coil))
+                elif m.group(1) != rel[0]:
+                    self.strays.append((p, "is dated %s but is in the folder %s" % (m.group(1), rel[0])))
+                elif m.group(2) != coil:
+                    self.strays.append((p, "is a %sch result but is in the %sCH folder" % (m.group(2), coil)))
+        stray_paths = {str(p) for p, _ in self.strays}
+        for coil, pattern in ARCHIVE_PATTERNS.items():                  # the results: only PDFs that are where, and what, their folder says
+            for p in sorted(self.root.glob(pattern.format(series=self.series))):
+                if str(p) in stray_paths:
+                    continue
+                date = p.parents[2].name
+                self.by_hash[sha(p)].append((coil, date, p))
+                self.by_date[date].add(coil)
+                self.by_cd[(coil, date)].append(p)
+                self.new_by_cd[(coil, date)].append(p)
+                self.src[str(p)] = "new"
+
+    def _scan_old(self):
+        for coil in ARCHIVE_PATTERNS:
+            top = self.old_root / ("%sCH" % coil)
+            if not top.is_dir():
+                continue
+            for f in sorted(top.iterdir()):
+                if not f.is_dir():
+                    continue
+                date = old_folder_date(f.name)
+                if date is None:
+                    self.strays.append((f, "is a folder in the old archive whose name is not a date (MMDDYYYY)"))
+                    continue
+                self.old_folders[(coil, date)] = f
+                self.folders.setdefault((coil, date), f)
+                self.by_date[date].add(coil)
+                series_dir = f / self.series                            # other series (bold10, bold77, boldp2s4, ...) are not published: ignored
+                for p in sorted(series_dir.rglob("*.pdf")) if series_dir.is_dir() else []:
+                    rel = p.relative_to(series_dir).parts
+                    if rel[:1] != ("result",) or len(rel) != 2:
+                        self.strays.append((p, "is not in <date>/%s/result/" % self.series))
+                        continue
+                    name_coil, cands = parse_name(p.stem)
+                    if datetime.datetime.strptime(date, "%Y%m%d").date() not in cands:
+                        self.strays.append((p, "is named for another date than its folder %s" % f.name))
+                    elif name_coil and name_coil != coil:
+                        self.strays.append((p, "is a %sch result but is in the %sCH folder" % (name_coil, coil)))
+                    else:
+                        self.by_hash[sha(p)].append((coil, date, p))
+                        self.by_cd[(coil, date)].append(p)
+                        self.old_by_cd[(coil, date)].append(p)
+                        self.src[str(p)] = "old"
+
+    def pick(self, key):
+        """The one result PDF to copy for (coil, date): the current archive's if it has exactly one, else the old archive's if it has exactly one; None if unclear."""
+        new = [p for p in self.by_cd.get(key, []) if self.src.get(str(p)) == "new"]
+        old = [p for p in self.by_cd.get(key, []) if self.src.get(str(p)) == "old"]
+        if new:
+            return new[0] if len(new) == 1 else None
+        return old[0] if len(old) == 1 else None
+
+    def first_64(self):
+        d = sorted(d for (c, d) in self.folders if c == "64") or sorted(d for (c, d) in self.by_cd if c == "64")
+        return d[0] if d else None
+
+
+_SHA = {}
+
+
+def sha(path):
+    key = str(path)
+    if key not in _SHA:
+        _SHA[key] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return _SHA[key]
+
+
+# ----------------------------------------------------------------------------- the text of the PDFs (optional)
+COIL_TEXT_RX = re.compile(r"(?<!\d)(32|64)\s*[- ]?\s*(?:ch\b|channel)", re.I)
+SCANDATE_RX = re.compile(r"scan[ _-]?date\W{0,40}?(\d{4}[-/.]?\d{1,2}[-/.]?\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})", re.I)
+
+
+def norm_scandate(text):
+    """YYYYMMDD from 20190617, 2019-06-17, 2019/6/17, 06/17/2019 ... or None."""
+    parts = re.split(r"[-/.]", text)
+    try:
+        if len(parts) == 3 and len(parts[0]) == 4:
+            y, m, d = (int(x) for x in parts)
+        elif len(parts) == 3 and len(parts[2]) == 4:
+            m, d, y = (int(x) for x in parts)
+        elif len(parts) == 1 and len(text) == 8:
+            y, m, d = int(text[:4]), int(text[4:6]), int(text[6:8])
+        else:
+            return None
+        return datetime.date(y, m, d).strftime("%Y%m%d")
+    except ValueError:
+        return None
+
+
+class PdfText(object):
+    """What the first pages of a PDF say: which head coil(s) they mention and the scan date(s) labelled 'scandate'; read with pdftotext (poppler) or pypdf."""
+
+    def __init__(self):
+        self.exe = shutil.which("pdftotext")
+        self.pypdf = None
+        if not self.exe:
+            try:
+                import pypdf
+                self.pypdf = pypdf
+            except ImportError:
+                pass
+        self.cache = {}
+
+    @property
+    def available(self):
+        return bool(self.exe or self.pypdf)
+
+    def text(self, path, layout=False):
+        try:
+            if self.exe:
+                cmd = [self.exe, "-l", "10", "-q"] + (["-layout"] if layout else []) + [str(path), "-"]
+                r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                return r.stdout.decode("utf-8", "replace")
+            reader = self.pypdf.PdfReader(str(path))
+            return "\n".join((pg.extract_text() or "") for pg in reader.pages[:10])
+        except Exception:
+            return ""
+
+    def info(self, path):
+        key = str(path)
+        if key not in self.cache:
+            t = self.text(path)
+            coils = set(m.group(1) for m in COIL_TEXT_RX.finditer(t)) if t.strip() else None
+            dates = set(d for d in (norm_scandate(m.group(1)) for m in SCANDATE_RX.finditer(t)) if d)
+            if not dates and self.exe and t.strip():                 # a table: the label and the value may only meet in the layout-preserving reading
+                dates = set(d for d in (norm_scandate(m.group(1)) for m in SCANDATE_RX.finditer(self.text(path, layout=True))) if d)
+            self.cache[key] = (coils, dates)
+        return self.cache[key]
+
+    def __call__(self, path):
+        return self.info(path)[0]
+
+
+# ----------------------------------------------------------------------------- the scan date inside a PDF against the date it is named for
+def ymd(ds):
+    return datetime.date(int(ds[:4]), int(ds[4:6]), int(ds[6:8]))
+
+
+def scandate_status(ds, dates):
+    """('ok' | 'differs' | 'none', detail) for a report named for the date ds and the scan dates the PDF text gives."""
+    if not dates:
+        return "none", ""
+    if ds in dates:
+        return "ok", ""
+    best = min(dates, key=lambda d: abs((ymd(d) - ymd(ds)).days))
+    delta = (ymd(best) - ymd(ds)).days
+    return "differs", "scandate %s (%+d day%s)" % (best, delta, "" if abs(delta) == 1 else "s")
+
+
+def check_summary(coil, ds, coils, dates, available):
+    """(text, bad): what the PDF's own text says about this report, against the coil and date it is going to be filed under."""
+    if not available:
+        return "not checked (pdftotext or pypdf is missing)", False
+    bits, bad = [], False
+    st, detail = scandate_status(ds, dates)
+    if st == "ok":
+        bits.append("scandate matches")
+    elif st == "none":
+        bits.append("no scandate found")
+    else:
+        bits.append("SCANDATE DIFFERS: " + detail)
+        bad = True
+    if coils and coil not in coils:
+        bits.append("COIL TEXT SAYS %s" % "/".join(sorted(coils)))
+        bad = True
+    return "; ".join(bits), bad
+
+
+def scandate_report(args, root, base):
+    """The scan date in each report on the website against the date in its name."""
+    pdftext = PdfText()
+    if not pdftext.available:
+        die("--scandate-report needs pdftotext (poppler-utils) or the Python package pypdf")
+    rows, skipped = [], []
+    for p in sorted(base.rglob("*.pdf")):
+        rel = str(p.relative_to(root)).replace("\\", "/")
+        m = CANON_RX.match(p.name)
+        if not m:
+            skipped.append(rel)
+            continue
+        ds = m.group(1) + m.group(2) + m.group(3)
+        coils, dates = pdftext.info(p)
+        st, detail = scandate_status(ds, dates)
+        rows.append((rel, ds, sorted(dates), st, detail))
+    n = len(rows)
+    found = sum(1 for r in rows if r[2])
+    same = sum(1 for r in rows if r[3] == "ok")
+    diff = [r for r in rows if r[3] == "differs"]
+    none = [r for r in rows if r[3] == "none"]
+    print("Scan dates in the website's reports (read with %s): %d report(s)" % ("pdftotext" if pdftext.exe else "pypdf", n))
+    print("  scandate found in %d; equal to the date in the file name for %d; DIFFERENT for %d; none found in %d." % (found, same, len(diff), len(none)))
+    if skipped:
+        print("  %d file(s) do not have the canonical name and were not checked (run %s first)." % (len(skipped), PROG))
+    if diff:
+        print("  DIFFERENT:")
+        for rel, ds, dates, st, detail in diff:
+            print("      %s: %s" % (rel, detail))
+    if none:
+        print("  none found in %d report(s)%s:" % (len(none), "" if args.all else " (first 12)"))
+        for rel, *_ in (none if args.all else none[:12]):
+            print("      " + rel)
+        if not found:
+            print("  No scandate was found in any of them. If the PDFs do have such a field, send me the lines around it:  pdftotext -layout FILE - | grep -n -i -B2 -A2 scan")
+    if args.scandates_out:
+        with io.open(args.scandates_out, "w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh, lineterminator="\n")
+            w.writerow(["file", "date_in_name", "scandate", "check", "detail"])
+            for rel, ds, dates, st, detail in rows:
+                w.writerow([rel, ds, " ".join(dates), st, detail])
+        print("Wrote %s." % args.scandates_out)
+    return 1 if diff else 0
+
+
+def add_candidates(args, root):
+    """Adds the reports marked include=yes in a reviewed list, after checking each against the date and coil it will be filed under."""
+    try:
+        rows = list(csv.DictReader(io.open(args.candidates_in, encoding="utf-8-sig", newline="")))
+    except OSError as e:
+        die("cannot read %s: %s" % (args.candidates_in, e))
+    need = {"include", "coil", "date", "source"}
+    if not rows or not need <= set(rows[0].keys()):
+        die("%s is not a candidate list (it needs the columns: include, coil, date, source; make one with --candidates-out)" % args.candidates_in)
+    selected = [(i, r) for i, r in enumerate(rows, 2) if (r.get("include") or "").strip().lower() in ("yes", "y", "true", "1", "x")]
+    pdftext = PdfText()
+    if not pdftext.available:
+        print("note: neither pdftotext nor pypdf was found, so the scan date and coil in each PDF are NOT checked")
+    problems, plan, seen = [], [], {}
+    for i, r in selected:
+        coil, date = (r.get("coil") or "").strip(), (r.get("date") or "").strip()
+        src = Path((r.get("source") or "").strip())
+        label = "row %d (%sch %s)" % (i, coil, date)
+        try:
+            ok_date = bool(re.match(r"^\d{8}$", date)) and ymd(date) is not None
+        except ValueError:
+            ok_date = False
+        if coil not in ("32", "64") or not ok_date:
+            problems.append("%s: the coil must be 32 or 64 and the date YYYYMMDD" % label)
+            continue
+        target = "%s/%s/%s_%sch.pdf" % (args.dir, date[:4], date, coil)
+        if (r.get("target") or "").strip() and r["target"].strip() != target:
+            problems.append("%s: the target in the list (%s) is not the canonical one (%s)" % (label, r["target"].strip(), target))
+            continue
+        if target in seen:
+            problems.append("%s: another row (%d) is also marked yes for %s; mark only the one to use" % (label, seen[target], target))
+            continue
+        seen[target] = i
+        if not src.is_file() or src.read_bytes()[:5] != b"%PDF-":
+            problems.append("%s: the source is missing or is not a PDF: %s" % (label, src))
+            continue
+        dest = root / target
+        if dest.exists():
+            if dest.read_bytes() == src.read_bytes():
+                plan.append(("already there", target, src, "identical to the file already on the website"))
+            else:
+                problems.append("%s: %s already exists on the website and is DIFFERENT from the source" % (label, target))
+            continue
+        coils, dates = pdftext.info(src) if pdftext.available else (None, set())
+        text, bad = check_summary(coil, date, coils, dates, pdftext.available)
+        if bad and not args.allow_mismatch:
+            plan.append(("BLOCKED", target, src, text))
+        else:
+            plan.append(("will copy" if args.apply else "would copy", target, src, text + (" (allowed by --allow-mismatch)" if bad else "")))
+    print("%s: %d row(s) marked yes (of %d)" % (args.candidates_in, len(selected), len(rows)))
+    for status, target, src, text in plan:
+        print("  %-13s %s   [%s]" % (status, target, text))
+    if problems:
+        print("\nPROBLEMS (nothing was copied):")
+        for pr in problems:
+            print("  " + pr)
+        return 2
+    blocked = [x for x in plan if x[0] == "BLOCKED"]
+    todo = [x for x in plan if x[0] in ("will copy", "would copy")]
+    print("\n%d to copy; %d already there; %d BLOCKED by the checks%s." % (len(todo), sum(1 for x in plan if x[0] == "already there"), len(blocked), " (they need your look, or --allow-mismatch)" if blocked else ""))
+    if not args.apply:
+        if todo:
+            print("Preview only: nothing was changed. Run again with --apply to copy them.")
+        return 1 if blocked else 0
+    if todo and not args.yes:
+        try:
+            answer = input("Copy %d file(s) into %s and stage them with git add? (y/N) " % (len(todo), args.dir)).strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("OK, stopping. Nothing was changed.")
+            return 0
+    for status, target, src, text in todo:
+        dst = root / target
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(str(src), str(dst))
+        subprocess.run(["git", "add", "--", target], cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if todo:
+        print("Copied %d file(s) and staged them. Review with 'git status', then commit." % len(todo))
+        print("Note: while the year pages are still edited by hand they do not list these yet; once the lists are generated from the folders (apply_qa_generated.py) they appear by themselves.")
+    return 1 if blocked else 0
+
+
+# ----------------------------------------------------------------------------- the plan
+def plan_for(rel, evidence, unlabeled, archive=None, root=None, first64=None, pdftext=None):
+    """One file: returns dict(old, new, status, note, options)."""
+    p = Path(rel)
+    folder = p.parent.name
+    folder_year = int(folder) if re.match(r"^\d{4}$", folder) else None
+    coil_name, cands = parse_name(p.stem)
+    ev = evidence.get(rel, [])
+    page_dates = {e[2] for e in ev if e[2]}
+    page_coils = {e[1] for e in ev if e[1]}
+    item = {"old": rel, "new": None, "status": "", "note": "", "options": sorted(cands)}
+    in_year = [d for d in cands if folder_year is None or d.year == folder_year]
+    how = "name"
+    if len(in_year) == 1:
+        date = in_year[0]
+    elif len(in_year) > 1:
+        hit = [d for d in in_year if d in page_dates]
+        if len(hit) == 1:
+            date, how = hit[0], "page"
+        else:
+            item.update(status="AMBIGUOUS", note="the name can be read as %s; the pages do not settle it" % " or ".join(readable(d) for d in sorted(in_year)))
+            return item
+    elif cands:
+        item.update(status="REVIEW", note="the name reads as %s, but the folder is %s: is the file in the wrong folder?" % (" or ".join(readable(d) for d in sorted(cands)), folder))
+        return item
+    elif len(page_dates) == 1:
+        date, how = sorted(page_dates)[0], "page"
+    else:
+        item.update(status="UNPARSEABLE", note="no date can be read from the name%s" % ("; the pages give %s" % ", ".join(readable(d) for d in sorted(page_dates)) if page_dates else " and no page names it"))
+        return item
+    coil, coil_how = coil_name, "name"
+    if coil is None and len(page_coils) == 1:
+        coil, coil_how = sorted(page_coils)[0], "page"
+    ds = date.strftime("%Y%m%d")
+    item["suspect"] = False
+    if coil is None and archive is not None:
+        hits = archive.by_hash.get(sha(root / rel), [])
+        hit_coils = {c for c, _, _ in hits}
+        if len(hit_coils) == 1:
+            coil, coil_how = sorted(hit_coils)[0], "archive"
+            item["archive_note"] = "an identical file is in %s" % ", ".join(archive.rel(h[2]) for h in hits[:1])
+    if coil is None and pdftext is not None:
+        cs = pdftext(root / rel)
+        if cs and len(cs) == 1:
+            coil, coil_how = sorted(cs)[0], "pdf text"
+    if coil is None and archive is not None:
+        ran = archive.by_date.get(ds, set())
+        if len(ran) == 1:
+            coil, coil_how = sorted(ran)[0], "archive (date)"
+            item["archive_note"] = "only the %sCH processing folder exists for this date" % coil
+        elif len(ran) == 2:
+            item["suspect"] = True                                   # both coils were run that day and nothing above tells which this is
+    if coil is None and unlabeled in ("32", "64"):
+        coil, coil_how = unlabeled, "option"
+        if (archive is not None and archive.by_date.get(ds, set()) & {"64"}) or (first64 and ds >= first64):
+            item["suspect"] = True
+    name = "%s%s.pdf" % (ds, "_%sch" % coil if coil else "")
+    item["new"] = "%s/%d/%s" % (DIR, date.year, name)
+    item["coil_how"] = coil_how
+    item["status"] = "OK" if item["new"] == rel else ("RENAME (page)" if "page" in (how, coil_how) else ("RENAME (archive)" if coil_how.startswith("archive") else ("RENAME (pdf text)" if coil_how == "pdf text" else "RENAME")))
+    notes = []
+    if coil_how.startswith("archive"):
+        notes.append("coil %s from the processing folders (%s)" % (coil, item.get("archive_note", "")))
+    if coil_how == "pdf text":
+        notes.append("coil %s from the PDF's own text" % coil)
+    if how == "page":
+        notes.append("date from the page text (the name could not be read)" if not cands else "date from the page text")
+    if coil_how == "page":
+        notes.append("coil %s from the page heading" % coil)
+    if coil_how == "option":
+        notes.append("coil %s assumed (--unlabeled-coil)%s" % (coil, "; CHECK: a 64-channel run existed around that date" if item["suspect"] else ""))
+    if coil is None:
+        notes.append("no coil in the name or on the pages")
+    item["note"] = "; ".join(notes)
+    return item
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Gives every QA report PDF one file-name form (YYYYMMDD_32ch.pdf) with git mv, using the pages as a cross-check.")
+    ap.add_argument("--repo", default=".", help="the website repository (default: here)")
+    ap.add_argument("--dir", default=DIR, help="the folder of the reports (default: %s)" % DIR)
+    ap.add_argument("--pages", default=PAGES, help="the year pages used as evidence (default: %s)" % PAGES)
+    ap.add_argument("--unlabeled-coil", choices=("keep", "32", "64"), default="32", help="what to do with a file that has no coil in its name, on its page or in the processing folders: call it 32 (default) or 64, or 'keep' it without a coil")
+    ap.add_argument("--qa-root", help="the QA directory that holds dbic-qa/ (its results are used as evidence for the coil of unlabeled files)")
+    ap.add_argument("--first-64ch", help="YYYYMMDD of the first 64-channel QA run (without --qa-root: files from then on that only assume 32 are listed to check)")
+    ap.add_argument("--add-from-archive", action="store_true", help="also copy the results that are in the processing folders but not on the website into the website folder (with --apply)")
+    ap.add_argument("--old-archive", help="the PDFs from before the processing switch: a folder with 32CH/ and 64CH/, each with <MMDDYYYY>/<series>/result/<MMDDYYYY>[-32CH].pdf; used like --qa-root (dated folders, identical files as evidence for the coil, copies to add) and compared byte for byte with the website's reports")
+    ap.add_argument("--include-early-64ch", action="store_true", help="with --add-from-archive, also copy the 64-channel results from before the website's first 64-channel report (by default they are only reported)")
+    ap.add_argument("--series", default="boldp2", help="the series of results the website publishes (default boldp2); PDFs of other series in the processing folders are ignored")
+    ap.add_argument("--read-pdfs", action="store_true", help="also read the text of each PDF (needs pdftotext or pypdf): a file whose text mentions only the other coil is reported, and a file with no coil anywhere else is decided by its text")
+    ap.add_argument("--check", action="store_true", help="exit with status 1 unless every file already has its canonical name (for use as a check)")
+    ap.add_argument("--overrides", help="a CSV file with the columns old,new for the files you decided by hand")
+    ap.add_argument("--todo", help="write the files that need a decision to this CSV file (columns old,note,options,new: fill in 'new' and give it back with --overrides)")
+    ap.add_argument("--script", help="write the git mv commands (and the link fixes) to this shell script, for review")
+    ap.add_argument("--apply", action="store_true", help="do the renames with git mv and fix the links in the pages")
+    ap.add_argument("--yes", action="store_true", help="do not ask before --apply")
+    ap.add_argument("--no-update-links", action="store_true", help="rename only; leave the links in the pages as they are")
+    ap.add_argument("--candidates-out", metavar="FILE", help="write the reports that the archives have and the website lacks to a list (a CSV file) for you to review and edit; with --qa-root and/or --old-archive. Nothing is changed")
+    ap.add_argument("--candidates-in", metavar="FILE", help="add the reports marked include=yes in a reviewed list (the file --candidates-out wrote) to the website folder, after checking each one's scan date and coil; preview unless --apply")
+    ap.add_argument("--allow-mismatch", action="store_true", help="with --candidates-in, also add a report whose scan date or coil text disagrees with the date and coil it will be filed under")
+    ap.add_argument("--scandate-report", action="store_true", help="compare the scan date inside every report on the website with the date in its file name (needs pdftotext or pypdf); changes nothing")
+    ap.add_argument("--scandates-out", metavar="FILE", help="with --scandate-report, also write every report's result to a CSV file")
+    ap.add_argument("--all", action="store_true", help="list every file, not only the changes and the problems")
+    args = ap.parse_args(argv)
+    if args.candidates_out:
+        if not (args.qa_root or args.old_archive):
+            die("--candidates-out needs --qa-root and/or --old-archive")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):                                # the full report is not printed: only the list and its summary
+            rc = _run(args)
+        info = getattr(args, "candidates_info", None)
+        if info is None:
+            print(buf.getvalue())
+            return rc
+        n_yes = sum(1 for r in info if r["include"] == "yes")
+        n_chk = sum(1 for r in info if "DIFFERS" in r["check"] or "COIL TEXT" in r["check"] or "IDENTICAL FILE" in r["check"])
+        print("Wrote %d candidate(s) to %s: %d marked yes, %d marked no." % (len(info), args.candidates_out, n_yes, len(info) - n_yes))
+        if n_chk:
+            print("  %d of them have a scan date or coil text that disagrees with the date and coil they would be filed under, or are identical to the other coil's result (marked no; the check column says why)." % n_chk)
+        indent = " " * len("Edit the include column (yes / no), save, then:  ")
+        print("Edit the include column (yes / no), save, then:  python %s --candidates-in %s        (preview)\n%spython %s --candidates-in %s --apply" % (PROG, args.candidates_out, indent, PROG, args.candidates_out))
+        print("(The full report of the checks was not printed; run again without --candidates-out to see it.)")
+        return 0
+    return _run(args)
+
+
+def _run(args):
+    root = Path(args.repo).resolve()
+    base = root / args.dir
+    if not base.is_dir():
+        die("%s is not a folder (run this from the website repository, or give --repo)" % base)
+    if args.candidates_in:
+        return add_candidates(args, root)
+    if args.scandate_report:
+        return scandate_report(args, root, base)
+    files = sorted(str(p.relative_to(root)).replace("\\", "/") for p in base.rglob("*") if p.is_file() and p.suffix.lower() == ".pdf")
+    others = sorted(str(p.relative_to(root)) for p in base.rglob("*") if p.is_file() and p.suffix.lower() != ".pdf")
+    evidence, texts = read_pages(root, args.pages)
+    overrides = {}
+    if args.overrides:
+        for row in csv.DictReader(io.open(args.overrides, encoding="utf-8-sig", newline="")):
+            old, new = (row.get("old") or "").strip(), (row.get("new") or "").strip()
+            if not old or not new:
+                continue
+            if "/" not in old:                                              # a bare file name: find it in the folder
+                old = next((f for f in files if f.endswith("/" + old)), old)
+            cm = CANON_RX.match(new.rsplit("/", 1)[-1])
+            if not cm:
+                die("the override for %s is not a canonical name (YYYYMMDD_32ch.pdf): %s" % (old, new))
+            if "/" not in new:                                              # a bare name goes to the folder of its own year
+                new = "%s/%s/%s" % (args.dir, cm.group(1), new)
+            elif new.rsplit("/", 2)[-2] != cm.group(1):
+                die("the override for %s puts a %s report in the folder %s" % (old, cm.group(1), new.rsplit("/", 2)[-2]))
+            overrides[old] = new
+    pdftext = None
+    if args.read_pdfs:
+        pdftext = PdfText()
+        if not pdftext.available:
+            print("note: --read-pdfs needs pdftotext (poppler-utils) or the Python package pypdf; neither was found, so the PDF text is not read")
+            pdftext = None
+    if args.old_archive and not Path(args.old_archive).is_dir():
+        die("%s is not a folder (the old archive should hold 32CH/ and 64CH/)" % args.old_archive)
+    archive = Archive(args.qa_root, args.series, args.old_archive) if (args.qa_root or args.old_archive) else None
+    if args.qa_root and not (archive.new_by_cd or archive.new_folders):
+        die("no results found in %s (expected dbic-qa/32CH/<date>/results/boldp2/*_32ch.pdf, as in pack-up-plots)" % args.qa_root)
+    if args.old_archive and not (archive.old_by_cd or archive.old_folders):
+        die("nothing found in %s (expected 32CH/<MMDDYYYY>/%s/result/*.pdf)" % (args.old_archive, args.series))
+    first64 = args.first_64ch or (archive.first_64() if archive else None)
+    plan = []
+    for rel in files:
+        if rel in overrides:
+            plan.append({"old": rel, "new": overrides[rel], "status": "OVERRIDE" if overrides[rel] != rel else "OK", "note": "decided by hand", "options": []})
+        else:
+            plan.append(plan_for(rel, evidence, args.unlabeled_coil, archive, root, first64, pdftext))
+    # two files that would get the same name, or a target that is taken
+    target = defaultdict(list)
+    for it in plan:
+        if it["new"]:
+            target[it["new"]].append(it)
+    olds = {it["old"] for it in plan}
+    for new, its in target.items():
+        has_it = any(i["old"] == new for i in its)                    # a file that already has this name
+        taken = new in olds and not has_it                            # or a file that is not part of the plan for it
+        if len(its) > 1 or taken:
+            for i in its:
+                if i["old"] != new:
+                    others = ", ".join(x["old"].rsplit("/", 1)[1] for x in its if x is not i)
+                    i["status"] = "CONFLICT"
+                    i["note"] = "would get the name %s, which %s" % (new.rsplit("/", 1)[1], "another file already has" if (has_it or taken) else "these files would also get: %s" % others)
+    # ---- the report
+    counts = Counter(it["status"] for it in plan)
+    years = sorted({it["old"].split("/")[-2] for it in plan if re.match(r"^\d{4}$", it["old"].split("/")[-2])})
+    print("%d PDF(s) in %s (%s); %d year page(s) read as evidence, %d link(s) on them" % (len(plan), args.dir, "%s-%s" % (years[0], years[-1]) if years else "no year folders", len(texts), sum(len(v) for v in evidence.values())))
+    print("\nPlan: " + " | ".join("%s %d" % (k, counts[k]) for k in ("OK", "RENAME", "RENAME (page)", "RENAME (archive)", "RENAME (pdf text)", "OVERRIDE", "REVIEW", "AMBIGUOUS", "UNPARSEABLE", "CONFLICT") if counts[k]))
+    shapes = OrderedDict()
+    for it in plan:
+        if it["status"] in ("RENAME", "RENAME (page)", "RENAME (archive)", "RENAME (pdf text)", "OVERRIDE"):
+            shape = re.sub(r"\d", "9", it["old"].rsplit("/", 1)[1])
+            shapes.setdefault(shape, []).append(it)
+    if shapes:
+        print("\nStyles that will be renamed (9 = a digit):")
+        for shape, its in sorted(shapes.items(), key=lambda kv: -len(kv[1])):
+            print("  %4d  %-24s e.g. %s -> %s" % (len(its), shape, its[0]["old"].rsplit("/", 1)[1], its[0]["new"].rsplit("/", 1)[1]))
+    problems = [it for it in plan if it["status"] not in OK_STATUSES]
+    paged = [it for it in plan if it["status"] in ("RENAME (page)", "RENAME (archive)", "RENAME (pdf text)", "OVERRIDE")]
+    if paged:
+        print("\nRenamed with help from the pages, the processing folders or the PDF text (please glance at these):")
+        for it in paged[:25]:
+            print("  %s -> %s   (%s)" % (it["old"].rsplit("/", 1)[1], it["new"].rsplit("/", 1)[1], it["note"]))
+        if len(paged) > 25:
+            print("  ... and %d more (--all lists them)" % (len(paged) - 25))
+    if problems:
+        print("\nNEED A DECISION (not renamed):")
+        for it in problems:
+            print("  %s\n      %s: %s%s" % (it["old"], it["status"], it["note"], ("\n      options: " + ", ".join(d.strftime("%Y%m%d") for d in it["options"])) if it["options"] else ""))
+    if args.all:
+        print("\nEvery file:")
+        for it in plan:
+            print("  %-13s %s -> %s" % (it["status"], it["old"], it["new"] or "-"))
+    # ---- what the pages say that does not fit the files
+    by_new = {it["old"]: it for it in plan}
+    issues = []
+    for path, evs in sorted(evidence.items()):
+        if path not in by_new:
+            issues.append("MISSING   %s: linked from %s but there is no such file" % (path, ", ".join(sorted({e[0] for e in evs}))))
+            continue
+        it = by_new[path]
+        if not it["new"]:
+            continue
+        m = CANON_RX.match(it["new"].rsplit("/", 1)[1])
+        fdate = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        for page, coil, date in evs:
+            if date and date != fdate:
+                issues.append("MISLINK   %s lists %s%s but the file %s is %s%s" % (page, readable(date), " under %s-channel" % coil if coil else "", path.rsplit("/", 1)[1], readable(fdate), " (%sch)" % m.group(4) if m.group(4) else ""))
+            elif coil and m.group(4) and coil != m.group(4):
+                issues.append("MISLINK   %s lists %s under %s-channel but the file %s is a %sch report" % (page, readable(fdate), coil, path.rsplit("/", 1)[1], m.group(4)))
+    if archive is not None:
+        for it in plan:
+            m = CANON_RX.match(it["new"].rsplit("/", 1)[1]) if it["new"] else None
+            hits = archive.by_hash.get(sha(root / it["old"]), []) if m else []
+            if hits:
+                coil, ds = m.group(4), m.group(1) + m.group(2) + m.group(3)
+                if not any(c == coil and d == ds for c, d, _ in hits):
+                    h = hits[0]
+                    issues.append("MISMATCH  %s is byte for byte the result in %s (%sch, %s), but its new name says %s%s" % (it["old"].rsplit("/", 1)[1], archive.rel(h[2]), h[0], h[1], ds, "_%sch" % coil if coil else ""))
+    text_summary = None
+    if pdftext is not None:
+        agree = none = mixed = 0
+        for it in plan:
+            m = CANON_RX.match(it["new"].rsplit("/", 1)[1]) if it["new"] else None
+            if not m:
+                continue
+            cs = pdftext(root / it["old"])
+            if not cs:
+                none += 1
+            elif m.group(4) and cs == {m.group(4)}:
+                agree += 1
+            elif m.group(4) and m.group(4) not in cs:
+                issues.append("TEXT      %s: the PDF text mentions only the %s-channel coil, but the new name says %sch" % (it["old"].rsplit("/", 1)[1], "/".join(sorted(cs)), m.group(4)))
+            else:
+                mixed += 1
+        text_summary = (agree, none, mixed)
+        dseen = dsame = ddiff = 0
+        for it in plan:
+            m = CANON_RX.match(it["new"].rsplit("/", 1)[1]) if it["new"] else None
+            if not m:
+                continue
+            ds = m.group(1) + m.group(2) + m.group(3)
+            dates = pdftext.info(root / it["old"])[1]
+            if not dates:
+                continue
+            dseen += 1
+            if ds in dates:
+                dsame += 1
+            else:
+                ddiff += 1
+                issues.append("DATE      %s: the PDF's scandate is %s, but the file name says %s" % (it["old"].rsplit("/", 1)[1], " and ".join(sorted(dates)), ds))
+        text_summary = text_summary + (dseen, dsame, ddiff)
+    if texts:
+        unlinked = [p for p in files if p not in evidence]
+        for p in unlinked:
+            issues.append("UNLINKED  %s: no year page links to it" % p)
+    for o in others:
+        issues.append("NOTE      %s is not a PDF and is left alone" % o)
+    if issues:
+        print("\nWhat the pages say that does not match the files (not changed by this program):")
+        for i in issues:
+            print("  " + i)
+    adds = []
+    if archive is not None:
+        src = Counter(it.get("coil_how") for it in plan if it.get("new") and it.get("coil_how"))
+        print("\nWhere the coil of each file came from: " + ", ".join("%s %d" % (k, src[k]) for k in ("name", "page", "archive", "pdf text", "archive (date)", "option") if src[k]))
+        suspects = [it for it in plan if it.get("suspect") and it.get("new")]
+        if suspects:
+            print("\nCHECK (%d file(s)): called %sch only by assumption, but a 64-channel run existed around that date and the file matches no result byte for byte:" % (len(suspects), args.unlabeled_coil))
+            for it in suspects[:15]:
+                print("  %s -> %s" % (it["old"].rsplit("/", 1)[1], it["new"].rsplit("/", 1)[1]))
+            if len(suspects) > 15:
+                print("  ... and %d more (--all lists them)" % (len(suspects) - 15))
+        site_cd = set()
+        for it in plan:
+            m = CANON_RX.match((it["new"] or it["old"]).rsplit("/", 1)[1])
+            if m and m.group(4):
+                site_cd.add((m.group(4), m.group(1) + m.group(2) + m.group(3)))
+        runs = set(archive.folders) | set(archive.by_cd)
+        nf = {c: sum(1 for k in runs if k[0] == c) for c in ("32", "64")}
+        npdf = {c: sum(1 for k in archive.by_cd if k[0] == c) for c in ("32", "64")}
+        if not archive.old_root:
+            print("\nThe processing folders hold %d dated folder(s) (32CH %d, 64CH %d); %d have a result PDF (32CH %d, 64CH %d%s); the first 64CH folder is %s." % (len(runs), nf["32"], nf["64"], archive.count, npdf["32"], npdf["64"], ", from %s" % archive.result_start if archive.result_start else "", archive.first_64() or "none"))
+            print("The earlier setup's PDFs were not copied there, so a website report with no result PDF in the folders is expected and is not reported. The cross-checks are by dated folder:")
+        else:
+            if archive.root:
+                nr = set(archive.new_folders) | set(archive.new_by_cd)
+                print("\nThe current processing folders hold %d dated folder(s) (32CH %d, 64CH %d); %d have a result PDF (32CH %d, 64CH %d)." % (len(nr), sum(1 for k in nr if k[0] == "32"), sum(1 for k in nr if k[0] == "64"), len(archive.new_by_cd), sum(1 for k in archive.new_by_cd if k[0] == "32"), sum(1 for k in archive.new_by_cd if k[0] == "64")))
+            orr = set(archive.old_folders) | set(archive.old_by_cd)
+            print("%sThe old archive holds %d dated folder(s) (32CH %d, 64CH %d); %d have a %s result PDF (32CH %d, 64CH %d)." % ("" if archive.root else "\n", len(orr), sum(1 for k in orr if k[0] == "32"), sum(1 for k in orr if k[0] == "64"), len(archive.old_by_cd), archive.series, sum(1 for k in archive.old_by_cd if k[0] == "32"), sum(1 for k in archive.old_by_cd if k[0] == "64")))
+            print("Together: %d dated folder(s), result PDFs from %s, the first 64CH folder %s. The cross-checks are by dated folder, over both:" % (len(runs), archive.result_start or "none", archive.first_64() or "none"))
+
+        def group(items):
+            per = Counter((c, d[:4]) for c, d in items)
+            return "; ".join("%sch %s: %d" % (c, y, n) for (c, y), n in sorted(per.items(), key=lambda kv: (kv[0][1], kv[0][0])))
+
+        def show(items, hint=None, limit=12):
+            shown = items if (args.all or limit is None) else items[:limit]
+            for c, d in shown:
+                print("      %sch %s%s" % (c, d, hint(c, d) if hint else ""))
+            if len(shown) < len(items):
+                print("      ... and %d more (--all lists every one)" % (len(items) - len(shown)))
+
+        key = lambda k: (k[1], k[0])
+        A = sorted(runs - site_cd, key=key)
+        B = sorted(site_cd - runs, key=key)
+        start = archive.result_start
+        C = sorted((k for k in runs if k not in archive.by_cd and start and k[1] >= start), key=key)
+        A_pdf = [k for k in A if k in archive.by_cd]
+        site64 = sorted(d for c, d in site_cd if c == "64")
+        known = [k for k in A if k[0] == "64" and site64 and k[1] < site64[0]]           # 64-channel runs before the website's first 64-channel report
+        A_rest = [k for k in A if k not in set(known)]
+        if A:
+            print("  A. %d dated folder(s) with NO report on the website: %s" % (len(A), group(A)))
+            if known:
+                print("     %d of them are 64-channel runs before the website's first 64-channel report (%s): expected, so not listed below (--all lists them)" % (len(known), site64[0]))
+                kp = [k for k in known if k in archive.by_cd]
+                if archive.old_root and kp:
+                    print("     (%d of those have a result PDF; --add-from-archive copies them only with --include-early-64ch)" % len(kp))
+            if A_pdf:
+                print("     (%d of them have a result PDF in the folder: --add-from-archive would copy those)" % len(A_pdf) if not archive.old_root else "     (%d of them have a result PDF in an archive folder: --add-from-archive would copy those)" % len(A_pdf))
+            show(A if args.all else A_rest, limit=60)
+        else:
+            print("  A. every dated folder has a report on the website.")
+        site_file = {}
+        for it in plan:
+            m = CANON_RX.match((it["new"] or it["old"]).rsplit("/", 1)[1])
+            if m and m.group(4):
+                site_file[(m.group(4), m.group(1) + m.group(2) + m.group(3))] = it["old"]
+
+        def b_hint(c, d):
+            dd = datetime.datetime.strptime(d, "%Y%m%d").date()
+            near = []
+            for (c2, d2) in sorted(runs, key=key):
+                if c2 == c and d2 != d:
+                    delta = (datetime.datetime.strptime(d2, "%Y%m%d").date() - dd).days
+                    if abs(delta) <= 4:
+                        near.append("%s (%s%d day%s; %s)" % (d2, "+" if delta > 0 else "-", abs(delta), "" if abs(delta) == 1 else "s", "on the website" if (c2, d2) in site_cd else "NO website report"))
+            parts = ["nearby %sCH folders: %s" % (c, ", ".join(near)) if near else "no %sCH folder within 4 days" % c]
+            other = "64" if c == "32" else "32"
+            if other in archive.by_date.get(d, set()):
+                parts.append("a %sCH folder exists for that date" % other)
+            if pdftext is not None and (c, d) in site_file:
+                dates = pdftext.info(root / site_file[(c, d)])[1]
+                if dates:
+                    parts.append("the PDF's own scandate: %s" % " and ".join(sorted(dates)))
+            return "\n          (%s)" % "; ".join(parts)
+        if B:
+            print("  B. %d website report(s) with NO dated folder for that coil and date: %s" % (len(B), group(B)))
+            show(B, b_hint, limit=60)
+        else:
+            print("  B. every website report has a dated folder.")
+        if start:
+            if C:
+                print("  C. %d dated folder(s) with NO result PDF in the %s series although result PDFs exist from %s on: %s" % (len(C), archive.series, start, group(C)))
+                cats = defaultdict(list)
+                for k in C:
+                    f = archive.folders.get(k)
+                    pdfs = sorted(f.rglob("*.pdf")) if f else []
+                    def series_of(q, f=f):
+                        parts = q.relative_to(f).parts
+                        if len(parts) > 2 and parts[0] == "results":
+                            return parts[1]                       # the current layout: <date>/results/<series>/
+                        if len(parts) > 2 and parts[1] == "result":
+                            return parts[0]                       # the old archive: <date>/<series>/result/
+                        return None
+                    inside = [q for q in pdfs if series_of(q) == archive.series]
+                    others = sorted({series_of(q) for q in pdfs if series_of(q) not in (None, archive.series)})
+                    if inside:
+                        cats["named"].append((k, ", ".join(q.name for q in inside[:3])))
+                    elif others:
+                        cats["other"].append((k, ", ".join(others)))
+                    else:
+                        cats["none"].append((k, ""))
+                for kind, label in (("none", "have no PDF at all"), ("other", "have PDFs only in other series (which the website does not publish)"), ("named", "have PDF(s) in %s/ that are not named <date>_NNch.pdf" % archive.series)):
+                    if cats[kind]:
+                        print("     %d %s:" % (len(cats[kind]), label))
+                        for (c, d), what in (cats[kind] if args.all else cats[kind][:4]):
+                            print("        %sch %s%s" % (c, d, "  (%s)" % what if what else ""))
+                        if not args.all and len(cats[kind]) > 4:
+                            print("        ... and %d more (--all lists every one)" % (len(cats[kind]) - 4))
+            else:
+                print("  C. every dated folder from %s on has a result PDF in the %s series." % (start, archive.series))
+        if archive.strays:
+            print("  D. %d PDF(s) in the processing folders that are not where, or what, their folder says:" % len(archive.strays))
+            for pth, why in (archive.strays if args.all else archive.strays[:12]):
+                print("      %s %s" % (archive.rel(pth), why))
+            if not args.all and len(archive.strays) > 12:
+                print("      ... and %d more (--all lists every one)" % (len(archive.strays) - 12))
+        else:
+            print("  D. every PDF in the processing folders is where, and what, its folder says.")
+        if args.old_archive:
+            same = diff = nocopy = 0
+            differing = []
+            for (c, d), rel_ in sorted(site_file.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+                copies = archive.by_cd.get((c, d), [])
+                if not copies:
+                    nocopy += 1
+                    continue
+                h_ = sha(root / rel_)
+                if any(sha(q) == h_ for q in copies):
+                    same += 1
+                else:
+                    diff += 1
+                    differing.append(((c, d), rel_, copies))
+            print("  E. website reports compared with the archive copies, byte for byte: %d identical, %d DIFFERENT, %d with no archive copy." % (same, diff, nocopy))
+            for (c, d), rel_, copies in (differing if args.all else differing[:12]):
+                bits = ["website %d bytes" % (root / rel_).stat().st_size]
+                for q in copies:
+                    bits.append("%s copy %d bytes, modified %s" % ("current" if archive.src.get(str(q)) == "new" else "old archive", q.stat().st_size, datetime.date.fromtimestamp(q.stat().st_mtime).isoformat()))
+                extra = ""
+                if pdftext is not None:
+                    web_dates = pdftext.info(root / rel_)[1]
+                    arc_dates = sorted(set().union(*[pdftext.info(q)[1] for q in copies]))
+                    extra = "; scandate: website %s, archive %s" % (" and ".join(sorted(web_dates)) or "not found", " and ".join(arc_dates) or "not found")
+                print("      %sch %s: %s%s" % (c, d, "; ".join(bits), extra))
+            if len(differing) > 12 and not args.all:
+                print("      ... and %d more (--all lists every one)" % (len(differing) - 12))
+        early_set = set(known)
+        skipped_ambiguous = []
+        n_old = 0
+        for k in A_pdf:
+            pth = archive.pick(k)
+            if pth is None:
+                skipped_ambiguous.append(k)
+            elif k in early_set and not args.include_early_64ch:
+                continue
+            else:
+                adds.append((k, pth))
+                n_old += 1 if archive.src.get(str(pth)) == "old" else 0
+        if args.candidates_out:
+            pt = pdftext if pdftext is not None else PdfText()
+            cand = []
+            for (c_, d_) in sorted(A_pdf, key=lambda k: (k[1], k[0])):
+                chosen = archive.pick((c_, d_))
+                for q in ([chosen] if chosen is not None else archive.by_cd[(c_, d_)]):
+                    coils_, dates_ = pt.info(q) if pt.available else (None, set())
+                    chk, bad = check_summary(c_, d_, coils_, dates_, pt.available)
+                    twin = [x for x in archive.by_hash.get(sha(q), []) if x[1] == d_ and x[0] != c_]
+                    if twin:                                           # a misplaced copy: the same file is also the other coil's result for that date
+                        chk += "; IDENTICAL FILE in the %sCH result of the same date" % twin[0][0]
+                        bad = True
+                    note = []
+                    if chosen is None:
+                        note.append("more than one result PDF in this dated folder: mark yes only for the one to use")
+                    if (c_, d_) in early_set:
+                        note.append("64-channel run before the website's first 64-channel report (%s)" % site64[0])
+                    if bad:
+                        note.append("check the scan date or coil before adding")
+                    cand.append({"include": "yes" if (chosen is not None and (c_, d_) not in early_set and not bad) else "no", "coil": c_, "date": d_,
+                                 "from": "current archive" if archive.src.get(str(q)) == "new" else "old archive", "source": str(q),
+                                 "target": "%s/%s/%s_%sch.pdf" % (args.dir, d_[:4], d_, c_), "size": q.stat().st_size,
+                                 "modified": datetime.date.fromtimestamp(q.stat().st_mtime).isoformat(), "scandate": " ".join(sorted(dates_)), "check": chk, "note": "; ".join(note)})
+            with io.open(args.candidates_out, "w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, ["include", "coil", "date", "from", "source", "target", "size", "modified", "scandate", "check", "note"], lineterminator="\n")
+                w.writeheader()
+                w.writerows(cand)
+            args.candidates_info = cand
+        if A_pdf and not args.add_from_archive:
+            print("  (--add-from-archive would copy the %d result(s) in A into the website folder, as %s%s)" % (len(adds), "YYYYMMDD_NNch.pdf", "; %d of them from the old archive" % n_old if archive.old_root else ""))
+        if skipped_ambiguous:
+            print("  (%d dated folder(s) in A have more than one result PDF and are not copied: %s)" % (len(skipped_ambiguous), ", ".join("%sch %s" % k for k in skipped_ambiguous[:6]) + (", ..." if len(skipped_ambiguous) > 6 else "")))
+    elif args.add_from_archive:
+        die("--add-from-archive needs --qa-root and/or --old-archive")
+    if text_summary:
+        print("\nPDF text (%s): the coil it mentions agrees with the new name for %d file(s); it names no coil (or no text could be read) for %d; it mentions both coils for %d." % ("pdftotext" if pdftext.exe else "pypdf", text_summary[0], text_summary[1], text_summary[2]))
+        print("  scandate in the PDF text: found in %d file(s); equals the date in the name for %d, differs for %d%s" % (text_summary[3], text_summary[4], text_summary[5], "" if text_summary[3] else " (none was found: if the PDFs do have such a field, tell me how it looks in their text)"))
+    todo = [it for it in problems]
+    if args.todo and todo:
+        with io.open(args.todo, "w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["old", "note", "options", "new"])
+            for it in todo:
+                w.writerow([it["old"], it["note"], " ".join(d.strftime("%Y%m%d") for d in it["options"]), ""])
+        print("\nWrote %d file(s) that need a decision to %s: fill in the 'new' column (for example 20240422_64ch.pdf) and run again with --overrides %s." % (len(todo), args.todo, args.todo))
+    moves = [it for it in plan if it["status"] in OK_STATUSES and it["new"] != it["old"]]
+    mapping = {it["old"]: it["new"] for it in moves}
+    refs = defaultdict(list)                                         # text file -> [old paths it mentions]
+    if mapping and not args.no_update_links:
+        pat = re.compile("|".join(re.escape(o) for o in sorted(mapping, key=len, reverse=True)))
+        for pattern in TEXT_FILES:
+            for f in root.rglob(pattern):
+                if ".git" in f.parts or "_site" in f.parts or "node_modules" in f.parts:
+                    continue
+                try:
+                    t = f.read_bytes().decode("utf-8")
+                except (UnicodeDecodeError, OSError):
+                    continue
+                found = sorted(set(pat.findall(t)))
+                if found:
+                    refs[f] = found
+    adds = adds if args.add_from_archive else []
+    if refs:
+        top = sorted(((len(v), str(f.relative_to(root))) for f, v in refs.items()), reverse=True)
+        print("\nLinks to update, by file: " + ", ".join("%s (%d)" % (name, n_) for n_, name in top[:12]) + (", ... and %d more file(s)" % (len(top) - 12) if len(top) > 12 else ""))
+    print("\n%d file(s) to rename%s%s." % (len(moves), ", %d to copy in from the processing folders" % len(adds) if adds else "", "; %d link(s) in %d file(s) to update" % (sum(len(v) for v in refs.values()), len(refs)) if refs else ""))
+    if args.script:
+        with io.open(args.script, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("#!/usr/bin/env bash\n# written by qa-renaming-and-importing-tool: review it, then run it from the repository root\nset -euo pipefail\n")
+            for it in moves:
+                fh.write("git mv -- '%s' '%s'\n" % (it["old"], it["new"]))
+            for (c, d), src in adds:
+                dst = "%s/%s/%s_%sch.pdf" % (args.dir, d[:4], d, c)
+                fh.write("mkdir -p '%s' && cp -n -- '%s' '%s' && git add -- '%s'\n" % (dst.rsplit("/", 1)[0], src, dst, dst))
+            for f, found in sorted(refs.items()):
+                for o in found:
+                    fh.write("sed -i 's|%s|%s|g' '%s'\n" % (re.sub(r"([.\[\]*^$\\|])", r"\\\1", o), mapping[o], f.relative_to(root)))
+        print("Wrote %s (%d git mv, %d link fixes)." % (args.script, len(moves), sum(len(v) for v in refs.values())))
+    if args.apply and (moves or adds):
+        if not args.yes:
+            try:
+                answer = input("Rename %d file(s) with git mv%s? (y/N) " % (len(moves), " and update links in %d file(s)" % len(refs) if refs else "")).strip().lower()
+            except EOFError:
+                answer = ""
+            if answer not in ("y", "yes"):
+                print("OK, stopping. Nothing was changed.")
+                return 1 if problems else 0
+        tracked = set(subprocess.run(["git", "ls-files", "--", args.dir], cwd=str(root), stdout=subprocess.PIPE, universal_newlines=True).stdout.split("\n"))
+        for it in moves:
+            src, dst = root / it["old"], root / it["new"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if it["old"] in tracked:
+                r = subprocess.run(["git", "mv", "--", it["old"], it["new"]], cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                if r.returncode != 0:
+                    die("git mv failed for %s: %s" % (it["old"], r.stderr.strip()))
+            else:
+                src.rename(dst)
+        if refs:
+            pat = re.compile("|".join(re.escape(o) for o in sorted(mapping, key=len, reverse=True)))
+            for f in refs:
+                f.write_bytes(pat.sub(lambda m: mapping[m.group(0)], f.read_bytes().decode("utf-8")).encode("utf-8"))
+        for (c, d), src in adds:
+            dst = root / args.dir / d[:4] / ("%s_%sch.pdf" % (d, c))
+            if not dst.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(str(src), str(dst))
+                subprocess.run(["git", "add", "--", str(dst.relative_to(root))], cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        print("Renamed %d file(s)%s%s. Review with 'git status', then commit." % (len(moves), ", copied in %d" % len(adds) if adds else "", " and updated the links in %d file(s)" % len(refs) if refs else ""))
+    elif (moves or adds) and not args.apply:
+        print("Preview only: nothing was changed. Run again with --apply to do it (or --script to review the commands first).")
+    if args.check:
+        bad = [it for it in plan if it["status"] != "OK"]
+        print("%s" % ("Check: every file has its canonical name." if not bad else "Check FAILED: %d file(s) do not have their canonical name (or need a decision)." % len(bad)))
+        return 1 if bad else 0
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
