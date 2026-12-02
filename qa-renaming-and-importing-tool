@@ -251,6 +251,18 @@ class Archive(object):
             return new[0] if len(new) == 1 else None
         return old[0] if len(old) == 1 else None
 
+    def xml_for(self, key):
+        """[(layout, path, info)] for the summaryQA.xml of the dated folder (coil, date) in each archive that has one."""
+        out = []
+        for folder, layout in ((self.new_folders.get(key), "current"), (self.old_folders.get(key), "old archive")):
+            if folder is None:
+                continue
+            pth = folder / "results" / self.series / XML_NAME if layout == "current" else folder / self.series / "result" / XML_NAME
+            x = read_xml(pth)
+            if x:
+                out.append((layout, pth, x))
+        return out
+
     def first_64(self):
         d = sorted(d for (c, d) in self.folders if c == "64") or sorted(d for (c, d) in self.by_cd if c == "64")
         return d[0] if d else None
@@ -348,30 +360,80 @@ def scandate_status(ds, dates):
     return "differs", "scandate %s (%+d day%s)" % (best, delta, "" if abs(delta) == 1 else "s")
 
 
-def check_summary(coil, ds, coils, dates, available):
-    """(text, bad): what the PDF's own text says about this report, against the coil and date it is going to be filed under."""
-    if not available:
+XML_NAME = "summaryQA.xml"
+XML_FIELDS = ("scandate", "scantime", "acquisitiondatetime", "receivecoilname", "scannermodelname", "examdescription")
+
+
+def read_xml(path):
+    """What a summaryQA.xml (the processing output that the PDF is made from) records: the scan date(s) and the head coil. None if there is no such file."""
+    try:
+        with open(str(path), "rb") as fh:
+            head = fh.read(65536).decode("utf-8", "replace")          # the fields sit in the first few kilobytes
+    except OSError:
+        return None
+    raw = {}
+    for name in XML_FIELDS:
+        m = re.search(r'<observation\s+name="%s"[^>]*>([^<]*)</observation>' % name, head)
+        if m:
+            raw[name] = m.group(1).strip()
+    if not raw:
+        return None
+    dates = set()
+    d = norm_scandate(raw["scandate"]) if raw.get("scandate") else None
+    if d:
+        dates.add(d)
+    acq = raw.get("acquisitiondatetime", "")
+    if re.match(r"^\d{8}", acq):
+        try:
+            ymd(acq[:8])
+            dates.add(acq[:8])
+        except ValueError:
+            pass
+    m = re.search(r"(32|64)", raw.get("receivecoilname", ""))
+    return {"dates": dates, "coil": m.group(1) if m else None, "raw": raw}
+
+
+def xml_beside(pdf):
+    """The XML of the run that a result PDF belongs to: the one in the same folder."""
+    return read_xml(Path(pdf).parent / XML_NAME)
+
+
+def check_summary(coil, ds, coils, dates, available, xml=None):
+    """(text, bad): what the PDF's own text and, if given, the summaryQA.xml beside it say about this report, against the coil and date it is going to be filed under."""
+    if not available and not xml:
         return "not checked (pdftotext or pypdf is missing)", False
     bits, bad = [], False
-    st, detail = scandate_status(ds, dates)
-    if st == "ok":
-        bits.append("scandate matches")
-    elif st == "none":
+    sources = []
+    if available:
+        sources.append(("PDF", dates))
+    if xml:
+        sources.append(("XML", xml["dates"]))
+    found = [(s_, d_) for s_, d_ in sources if d_]
+    for s_, d_ in found:
+        if ds not in d_:
+            st, detail = scandate_status(ds, d_)
+            bits.append(("SCANDATE DIFFERS: " if not xml else "SCANDATE DIFFERS (%s): " % s_) + detail)
+            bad = True
+    oks = [s_ for s_, d_ in found if ds in d_]
+    if oks:
+        bits.append("scandate matches" + (" (%s)" % " and ".join(oks) if xml else ""))
+    if not found:
         bits.append("no scandate found")
-    else:
-        bits.append("SCANDATE DIFFERS: " + detail)
-        bad = True
-    if coils and coil not in coils:
+    if available and coils and coil not in coils:
         bits.append("COIL TEXT SAYS %s" % "/".join(sorted(coils)))
+        bad = True
+    if xml and xml["coil"] and xml["coil"] != coil:
+        bits.append("XML COIL SAYS %s" % xml["coil"])
         bad = True
     return "; ".join(bits), bad
 
 
 def scandate_report(args, root, base):
-    """The scan date in each report on the website against the date in its name."""
+    """The scan date in each report on the website against the date in its name: from the PDF's text and, if the archives are given, from the summaryQA.xml of the same run."""
     pdftext = PdfText()
-    if not pdftext.available:
-        die("--scandate-report needs pdftotext (poppler-utils) or the Python package pypdf")
+    archive = Archive(args.qa_root, args.series, args.old_archive) if (args.qa_root or args.old_archive) else None
+    if not pdftext.available and archive is None:
+        die("--scandate-report needs pdftotext (poppler-utils) or the Python package pypdf (or the archives with their summaryQA.xml files: --qa-root, --old-archive)")
     rows, skipped = [], []
     for p in sorted(base.rglob("*.pdf")):
         rel = str(p.relative_to(root)).replace("\\", "/")
@@ -380,36 +442,81 @@ def scandate_report(args, root, base):
             skipped.append(rel)
             continue
         ds = m.group(1) + m.group(2) + m.group(3)
-        coils, dates = pdftext.info(p)
-        st, detail = scandate_status(ds, dates)
-        rows.append((rel, ds, sorted(dates), st, detail))
+        dates = pdftext.info(p)[1] if pdftext.available else set()
+        xdates = set()
+        if archive is not None and m.group(4):
+            for layout, pth, x in archive.xml_for((m.group(4), ds)):
+                xdates |= x["dates"]
+        st_p, det_p = scandate_status(ds, dates)
+        st_x, det_x = scandate_status(ds, xdates)
+        status = "differs" if "differs" in (st_p, st_x) else ("ok" if "ok" in (st_p, st_x) else "none")
+        detail = det_p if archive is None else "; ".join(x_ for x_ in (("PDF " + det_p) if st_p == "differs" else "", ("XML " + det_x) if st_x == "differs" else "") if x_)
+        rows.append((rel, ds, sorted(dates), sorted(xdates), status, detail, st_p, st_x))
     n = len(rows)
-    found = sum(1 for r in rows if r[2])
-    same = sum(1 for r in rows if r[3] == "ok")
-    diff = [r for r in rows if r[3] == "differs"]
-    none = [r for r in rows if r[3] == "none"]
-    print("Scan dates in the website's reports (read with %s): %d report(s)" % ("pdftotext" if pdftext.exe else "pypdf", n))
+    found = sum(1 for r in rows if r[2] or r[3])
+    same = sum(1 for r in rows if r[4] == "ok")
+    diff = [r for r in rows if r[4] == "differs"]
+    none = [r for r in rows if r[4] == "none"]
+    how = "pdftotext" if pdftext.exe else ("pypdf" if pdftext.available else "XML only")
+    print("Scan dates in the website's reports (read with %s%s): %d report(s)" % (how, ", and from the summaryQA.xml of each run in the archives" if archive is not None else "", n))
     print("  scandate found in %d; equal to the date in the file name for %d; DIFFERENT for %d; none found in %d." % (found, same, len(diff), len(none)))
+    if archive is not None:
+        print("  from the PDF text: found for %d report(s); from the XML files: found for %d (equal for %d, DIFFERENT for %d)." % (sum(1 for r in rows if r[2]), sum(1 for r in rows if r[3]), sum(1 for r in rows if r[7] == "ok"), sum(1 for r in rows if r[7] == "differs")))
     if skipped:
         print("  %d file(s) do not have the canonical name and were not checked (run %s first)." % (len(skipped), PROG))
     if diff:
         print("  DIFFERENT:")
-        for rel, ds, dates, st, detail in diff:
-            print("      %s: %s" % (rel, detail))
+        for r in diff:
+            print("      %s: %s" % (r[0], r[5]))
     if none:
         print("  none found in %d report(s)%s:" % (len(none), "" if args.all else " (first 12)"))
-        for rel, *_ in (none if args.all else none[:12]):
-            print("      " + rel)
+        for r in (none if args.all else none[:12]):
+            print("      " + r[0])
         if not found:
             print("  No scandate was found in any of them. If the PDFs do have such a field, send me the lines around it:  pdftotext -layout FILE - | grep -n -i -B2 -A2 scan")
     if args.scandates_out:
         with io.open(args.scandates_out, "w", encoding="utf-8", newline="") as fh:
             w = csv.writer(fh, lineterminator="\n")
-            w.writerow(["file", "date_in_name", "scandate", "check", "detail"])
-            for rel, ds, dates, st, detail in rows:
-                w.writerow([rel, ds, " ".join(dates), st, detail])
+            w.writerow(["file", "date_in_name", "scandate", "xml_scandate", "check", "detail"])
+            for r in rows:
+                w.writerow([r[0], r[1], " ".join(r[2]), " ".join(r[3]), r[4], r[5]])
         print("Wrote %s." % args.scandates_out)
     return 1 if diff else 0
+
+
+def archive_xml_report(args, archive):
+    """Every dated folder's name against the scan date and head coil in its own summaryQA.xml: an integrity check of the processing folders themselves."""
+    keys = sorted(set(archive.new_folders) | set(archive.old_folders), key=lambda k: (k[1], k[0]))
+    found = same_d = 0
+    diff_d, diff_c, nodate = [], [], 0
+    coil_ok = 0
+    for key in keys:
+        coil, ds = key
+        for layout, pth, x in archive.xml_for(key):
+            found += 1
+            where = "[%s] %sCH/%s" % (layout, coil, ds)
+            if not x["dates"]:
+                nodate += 1
+            elif ds in x["dates"]:
+                same_d += 1
+            else:
+                diff_d.append("%s: XML %s" % (where, scandate_status(ds, x["dates"])[1]))
+            if x["coil"]:
+                if x["coil"] == coil:
+                    coil_ok += 1
+                else:
+                    diff_c.append("%s: the XML's head coil is %s (receivecoilname %s)" % (where, x["coil"], x["raw"].get("receivecoilname", "")))
+    print("Dated folders in the archives: %d (current %d, old archive %d); a %s was found in %d." % (len(keys), len(archive.new_folders), len(archive.old_folders), XML_NAME, found))
+    print("  scan date equals the folder's date in %d; DIFFERENT in %d; no date in %d." % (same_d, len(diff_d), nodate))
+    print("  head coil agrees with the folder (32CH / 64CH) in %d; DIFFERENT in %d." % (coil_ok, len(diff_c)))
+    if not found:
+        print("  No %s was found: it is expected at <date>/results/%s/ (current layout) or <date>/%s/result/ (old archive)." % (XML_NAME, archive.series, archive.series))
+    for label, items in (("DIFFERENT scan date:", diff_d), ("DIFFERENT head coil:", diff_c)):
+        if items:
+            print("  " + label)
+            for it in items:
+                print("      " + it)
+    return 1 if (diff_d or diff_c) else 0
 
 
 def add_candidates(args, root):
@@ -456,7 +563,7 @@ def add_candidates(args, root):
                 problems.append("%s: %s already exists on the website and is DIFFERENT from the source" % (label, target))
             continue
         coils, dates = pdftext.info(src) if pdftext.available else (None, set())
-        text, bad = check_summary(coil, date, coils, dates, pdftext.available)
+        text, bad = check_summary(coil, date, coils, dates, pdftext.available, xml_beside(src))
         if bad and not args.allow_mismatch:
             plan.append(("BLOCKED", target, src, text))
         else:
@@ -596,6 +703,7 @@ def main(argv=None):
     ap.add_argument("--candidates-in", metavar="FILE", help="add the reports marked include=yes in a reviewed list (the file --candidates-out wrote) to the website folder, after checking each one's scan date and coil; preview unless --apply")
     ap.add_argument("--allow-mismatch", action="store_true", help="with --candidates-in, also add a report whose scan date or coil text disagrees with the date and coil it will be filed under")
     ap.add_argument("--scandate-report", action="store_true", help="compare the scan date inside every report on the website with the date in its file name (needs pdftotext or pypdf); changes nothing")
+    ap.add_argument("--check-archive-xml", action="store_true", help="compare every dated folder's name with the scan date and head coil in its own summaryQA.xml (an integrity check of the processing folders; needs --qa-root and/or --old-archive); changes nothing")
     ap.add_argument("--scandates-out", metavar="FILE", help="with --scandate-report, also write every report's result to a CSV file")
     ap.add_argument("--all", action="store_true", help="list every file, not only the changes and the problems")
     args = ap.parse_args(argv)
@@ -610,7 +718,7 @@ def main(argv=None):
             print(buf.getvalue())
             return rc
         n_yes = sum(1 for r in info if r["include"] == "yes")
-        n_chk = sum(1 for r in info if "DIFFERS" in r["check"] or "COIL TEXT" in r["check"] or "IDENTICAL FILE" in r["check"])
+        n_chk = sum(1 for r in info if "DIFFERS" in r["check"] or "COIL TEXT" in r["check"] or "XML COIL" in r["check"] or "IDENTICAL FILE" in r["check"])
         print("Wrote %d candidate(s) to %s: %d marked yes, %d marked no." % (len(info), args.candidates_out, n_yes, len(info) - n_yes))
         if n_chk:
             print("  %d of them have a scan date or coil text that disagrees with the date and coil they would be filed under, or are identical to the other coil's result (marked no; the check column says why)." % n_chk)
@@ -662,6 +770,10 @@ def _run(args):
         die("no results found in %s (expected dbic-qa/32CH/<date>/results/boldp2/*_32ch.pdf, as in pack-up-plots)" % args.qa_root)
     if args.old_archive and not (archive.old_by_cd or archive.old_folders):
         die("nothing found in %s (expected 32CH/<MMDDYYYY>/%s/result/*.pdf)" % (args.old_archive, args.series))
+    if args.check_archive_xml:
+        if archive is None:
+            die("--check-archive-xml needs --qa-root and/or --old-archive")
+        return archive_xml_report(args, archive)
     first64 = args.first_64ch or (archive.first_64() if archive else None)
     plan = []
     for rel in files:
@@ -958,7 +1070,8 @@ def _run(args):
                 chosen = archive.pick((c_, d_))
                 for q in ([chosen] if chosen is not None else archive.by_cd[(c_, d_)]):
                     coils_, dates_ = pt.info(q) if pt.available else (None, set())
-                    chk, bad = check_summary(c_, d_, coils_, dates_, pt.available)
+                    xml_ = xml_beside(q)
+                    chk, bad = check_summary(c_, d_, coils_, dates_, pt.available, xml_)
                     twin = [x for x in archive.by_hash.get(sha(q), []) if x[1] == d_ and x[0] != c_]
                     if twin:                                           # a misplaced copy: the same file is also the other coil's result for that date
                         chk += "; IDENTICAL FILE in the %sCH result of the same date" % twin[0][0]
@@ -973,9 +1086,9 @@ def _run(args):
                     cand.append({"include": "yes" if (chosen is not None and (c_, d_) not in early_set and not bad) else "no", "coil": c_, "date": d_,
                                  "from": "current archive" if archive.src.get(str(q)) == "new" else "old archive", "source": str(q),
                                  "target": "%s/%s/%s_%sch.pdf" % (args.dir, d_[:4], d_, c_), "size": q.stat().st_size,
-                                 "modified": datetime.date.fromtimestamp(q.stat().st_mtime).isoformat(), "scandate": " ".join(sorted(dates_)), "check": chk, "note": "; ".join(note)})
+                                 "modified": datetime.date.fromtimestamp(q.stat().st_mtime).isoformat(), "scandate": " ".join(sorted(dates_)), "xml_scandate": " ".join(sorted(xml_["dates"])) if xml_ else "", "xml_coil": (xml_["coil"] or "") if xml_ else "", "check": chk, "note": "; ".join(note)})
             with io.open(args.candidates_out, "w", encoding="utf-8", newline="") as fh:
-                w = csv.DictWriter(fh, ["include", "coil", "date", "from", "source", "target", "size", "modified", "scandate", "check", "note"], lineterminator="\n")
+                w = csv.DictWriter(fh, ["include", "coil", "date", "from", "source", "target", "size", "modified", "scandate", "xml_scandate", "xml_coil", "check", "note"], lineterminator="\n")
                 w.writeheader()
                 w.writerows(cand)
             args.candidates_info = cand
