@@ -780,8 +780,8 @@ asset,https://www.dartmouth.edu/dbic/images/finn.jpg,dbic-markdown/assets/dbic/i
 asset,https://www.dartmouth.edu/dbic/images/focus.png,dbic-markdown/assets/dbic/images/focus.png,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/peripherals.html
 asset,https://www.dartmouth.edu/dbic/images/ford2.png,dbic-markdown/assets/dbic/images/ford2.png,ok (already present),https://www.dartmouth.edu/dbic/people/directorsstaff.html
 asset,https://www.dartmouth.edu/dbic/images/fourbutton.png,dbic-markdown/assets/dbic/images/fourbutton.png,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/peripherals.html
-asset,https://www.dartmouth.edu/dbic/images/ghost32ch_20261102.jpg,dbic-markdown/assets/dbic/images/ghost32ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
-asset,https://www.dartmouth.edu/dbic/images/ghost64ch_20261102.jpg,dbic-markdown/assets/dbic/images/ghost64ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
+asset,https://www.dartmouth.edu/dbic/images/ghost32ch_20261102.jpg,dbic-markdown/assets/dbic/qa_images/ghost32ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
+asset,https://www.dartmouth.edu/dbic/images/ghost64ch_20261102.jpg,dbic-markdown/assets/dbic/qa_images/ghost64ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
 asset,https://www.dartmouth.edu/dbic/images/granger.jpg,dbic-markdown/assets/dbic/images/granger.jpg,ok (already present),https://www.dartmouth.edu/dbic/people/affiliated.html
 asset,https://www.dartmouth.edu/dbic/images/grip.png,dbic-markdown/assets/dbic/images/grip.png,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/peripherals.html
 asset,https://www.dartmouth.edu/dbic/images/halchenko_2024.png,dbic-markdown/assets/dbic/images/halchenko_2024.png,ok (already present),https://www.dartmouth.edu/dbic/people/advisorycommittee.html
@@ -798,11 +798,11 @@ asset,https://www.dartmouth.edu/dbic/images/rogers_2020.jpg,dbic-markdown/assets
 asset,https://www.dartmouth.edu/dbic/images/rogers_20202.jpg,dbic-markdown/assets/dbic/images/rogers_20202.jpg,ok (already present),https://www.dartmouth.edu/dbic/people/directorsstaff.html
 asset,https://www.dartmouth.edu/dbic/images/scanner.png,dbic-markdown/assets/dbic/images/scanner.png,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/fmri_scanner.html
 asset,https://www.dartmouth.edu/dbic/images/sensimetrics.png,dbic-markdown/assets/dbic/images/sensimetrics.png,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/peripherals.html
-asset,https://www.dartmouth.edu/dbic/images/sfnr32ch_20261102.jpg,dbic-markdown/assets/dbic/images/sfnr32ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
-asset,https://www.dartmouth.edu/dbic/images/sfnr64ch_20261102.jpg,dbic-markdown/assets/dbic/images/sfnr64ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
+asset,https://www.dartmouth.edu/dbic/images/sfnr32ch_20261102.jpg,dbic-markdown/assets/dbic/qa_images/sfnr32ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
+asset,https://www.dartmouth.edu/dbic/images/sfnr64ch_20261102.jpg,dbic-markdown/assets/dbic/qa_images/sfnr64ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
 asset,https://www.dartmouth.edu/dbic/images/siemensscanner.jpg,dbic-markdown/assets/dbic/images/siemensscanner.jpg,ok (already present),https://www.dartmouth.edu/dbic/history.html
-asset,https://www.dartmouth.edu/dbic/images/snr32ch_20261102.jpg,dbic-markdown/assets/dbic/images/snr32ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
-asset,https://www.dartmouth.edu/dbic/images/snr64ch_20261102.jpg,dbic-markdown/assets/dbic/images/snr64ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
+asset,https://www.dartmouth.edu/dbic/images/snr32ch_20261102.jpg,dbic-markdown/assets/dbic/qa_images/snr32ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
+asset,https://www.dartmouth.edu/dbic/images/snr64ch_20261102.jpg,dbic-markdown/assets/dbic/qa_images/snr64ch_20261102.jpg,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/qualityassurance.html
 asset,https://www.dartmouth.edu/dbic/images/sreyelink.png,dbic-markdown/assets/dbic/images/sreyelink.png,ok (already present),https://www.dartmouth.edu/dbic/research_infrastructure/peripherals.html
 asset,https://www.dartmouth.edu/dbic/images/stoermer.png,dbic-markdown/assets/dbic/images/stoermer.png,ok (already present),https://www.dartmouth.edu/dbic/people/affiliated.html
 asset,https://www.dartmouth.edu/dbic/images/stolk.jpg,dbic-markdown/assets/dbic/images/stolk.jpg,ok (already present),https://www.dartmouth.edu/dbic/people/affiliated.html
