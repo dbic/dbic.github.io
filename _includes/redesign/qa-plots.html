@@ -1,0 +1,46 @@
+{%- comment -%}
+  The newest ghost, SFNR and SNR plots of one coil, taken from the files in assets/dbic/qa_images/ (the newest by file name, which ends with the date).
+  The QA page calls this with the coil, 32 or 64. Putting this week's three plots in the folder is all that is needed to change the page, and
+  deleting them shows last week's again. The text this produces is Markdown.
+{%- endcomment -%}
+{%- assign coil = include.coil | append: "" -%}
+{%- assign imgs = site.static_files | where_exp: "f", "f.path contains 'assets/dbic/qa_images/'" -%}
+{%- assign kinds = "ghost,sfnr,snr" | split: "," -%}
+{%- assign names = "" -%}
+{%- for k in kinds -%}
+{%- assign pre = k | append: coil | append: "ch_" -%}
+{%- assign img = imgs | where_exp: "f", "f.name contains pre" | sort: "name" | last -%}
+{%- if img -%}{%- assign names = names | append: img.name | append: "," -%}{%- endif -%}
+{%- endfor -%}
+{%- assign list = names | split: "," -%}
+{%- if names == "" %}
+*No plots are available yet.*
+{% else -%}
+{%- assign first = list | first | split: "_" | last | slice: 0, 8 -%}
+{%- assign mixed = false -%}
+{%- assign labels = "" -%}
+{%- for nm in list -%}
+{%- unless nm == "" -%}
+{%- assign ymd = nm | split: "_" | last | slice: 0, 8 -%}
+{%- if ymd != first -%}{%- assign mixed = true -%}{%- endif -%}
+{%- endunless -%}
+{%- endfor -%}
+{%- assign y = first | slice: 0, 4 -%}
+{%- assign m = first | slice: 4, 2 -%}
+{%- assign d = first | slice: 6, 2 -%}
+{%- assign iso = y | append: "-" | append: m | append: "-" | append: d %}
+{% if mixed -%}*The plots below are not all from the same date; the date of each is in its description.*{%- else -%}*Plots from {{ iso | date: "%b %-d, %Y" }}.*{%- endif %}
+
+{% for nm in list -%}
+{%- unless nm == "" -%}
+{%- assign kind = nm | split: "_" | first -%}
+{%- assign ymd = nm | split: "_" | last | slice: 0, 8 -%}
+{%- assign y = ymd | slice: 0, 4 -%}
+{%- assign m = ymd | slice: 4, 2 -%}
+{%- assign d = ymd | slice: 6, 2 -%}
+{%- assign iso = y | append: "-" | append: m | append: "-" | append: d -%}
+![{{ kind }} {{ iso | date: "%b %-d, %Y" }}]({{ "/assets/dbic/qa_images/" | append: nm | relative_url }})
+
+{% endunless -%}
+{% endfor -%}
+{% endif -%}

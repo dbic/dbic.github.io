@@ -37,19 +37,11 @@ The acceptable mean ghost percentage is less than 3% (ref. 2). The first QA on [
 
 ## 32-channel head coil
 
-![ghost32ch Nov 2, 2026](../assets/dbic/images/ghost32ch_20261102.jpg)
-
-![sfnr32ch Nov 2, 2026](../assets/dbic/images/sfnr32ch_20261102.jpg)
-
-![snr32ch Nov 2, 2026](../assets/dbic/images/snr32ch_20261102.jpg)
+{% include redesign/qa-plots.html coil="32" %}
 
 ## 64-channel head coil
 
-![ghost 64ch Nov 2, 2026](../assets/dbic/images/ghost64ch_20261102.jpg)
-
-![snfr64ch Nov 2, 2026](../assets/dbic/images/sfnr64ch_20261102.jpg)
-
-![sfnr64ch Nov 2, 2026](../assets/dbic/images/snr64ch_20261102.jpg)
+{% include redesign/qa-plots.html coil="64" %}
 
 <a id="metrics"></a>
 
@@ -84,27 +76,7 @@ References:
 
 ## Weekly QA reports
 
-### [**2026**](qa_2026.md)
-
-#### [**2025**](qa_2025.md)
-
-#### [**2024**](qa_2024.md)
-
-#### **[2023](qa_2023.md)**
-
-#### [**2022**](qa_2022.md)
-
-#### **[2021](qa_2021.md)**
-
-#### **[2020](qa_2020.md)**
-
-#### **[2019](qa_2019.md)**
-
-#### **[2018](qa_2018.md)**
-
-#### **[2017](qa_2017.md)**
-
-#### **[2016](qa_2016.md)**
+{% include redesign/qa-years.html %}
 
 <a id="phantom"></a>
 

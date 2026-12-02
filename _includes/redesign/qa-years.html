@@ -1,0 +1,10 @@
+{%- comment -%}
+  The list of years on the QA page, made from the year pages (research_infrastructure/qa_YYYY.md): the newest year first.
+  A new year appears here by itself once its page exists. The text this produces is Markdown.
+{%- endcomment -%}
+{%- assign qp = site.pages | where_exp: "p", "p.path contains 'research_infrastructure/qa_20'" | sort: "path" | reverse -%}
+{%- for p in qp -%}
+{%- assign yr = p.name | slice: 3, 4 -%}
+{% if forloop.first %}###{% else %}####{% endif %} [**{{ yr }}**]({{ p.url | relative_url }})
+
+{% endfor -%}
