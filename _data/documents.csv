@@ -7,7 +7,7 @@ confirmation-email,Email template: scan confirmation,Participant materials,/asse
 week-before-email,Email template: one-week reminder,Participant materials,/assets/dbic/docs/forms/week_before_email.docx,,,,,
 day-before-email,Email template: day-before reminder,Participant materials,/assets/dbic/docs/forms/daybefore_reminder_email.docx,,,,,
 pre-scan-checklist,Pre-scan experimenter checklist,Safety & screening,/assets/dbic/docs/forms/mrichecklist08012026.pdf,yes,2026-08-01,,,Date read from the file name.
-subject-screening,Subject screening policy,Safety & screening,/assets/dbic/docs/policies/subjectscreen.pdf,yes,,2026,2026-11-23,.
+subject-screening,Subject screening policy,Safety & screening,/assets/dbic/docs/policies/subjectscreen.pdf,yes,,2026,2026-11-23,,.
 metal-screening,MRI metal safety screening form,Safety & screening,/assets/dbic/docs/forms/metalscreen_04132026.pdf,yes,2026-04-13,,Also called the 3T MRI safety screening sheet.,Date read from the file name.
 potential-hazards,Potential hazards,Safety & screening,/assets/dbic/docs/forms/potential_hazards.pdf,yes,,,,
 emergency-procedures,Emergency practices & procedures,Safety & screening,/assets/dbic/docs/policies/emergencyprocedures.pdf,yes,,,,
