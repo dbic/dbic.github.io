@@ -135,6 +135,18 @@ def read_pages(root, pattern):
 ARCHIVE_PATTERNS = {"32": "dbic-qa/32CH/*/results/{series}/*_32ch.pdf", "64": "dbic-qa/64CH/*/results/{series}/*_64ch.pdf"}      # as in pack-up-plots; the website publishes the boldp2 series only
 
 
+def canon_name(name):
+    """The match of a canonical report name (YYYYMMDD[_NNch].pdf) whose digits are a real date from 1990 to 2099; None for anything else (09122016.pdf is not one)."""
+    m = CANON_RX.match(name)
+    if not m or not (1990 <= int(m.group(1)) <= 2099):
+        return None
+    try:
+        datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+    return m
+
+
 def old_folder_date(name):
     """YYYYMMDD from a folder of the old archive, named MMDDYYYY (or None if it is not a date)."""
     if not re.match(r"^\d{8}$", name):
@@ -301,7 +313,7 @@ def norm_scandate(text):
 
 
 class PdfText(object):
-    """What the first pages of a PDF say: which head coil(s) they mention and the scan date(s) labelled 'scandate'; read with pdftotext (poppler) or pypdf."""
+    """What the pages of a PDF say: which head coil(s) they mention and the scan date(s) labelled 'scandate'; read with pdftotext (poppler) or pypdf."""
 
     def __init__(self):
         self.exe = shutil.which("pdftotext")
@@ -321,11 +333,11 @@ class PdfText(object):
     def text(self, path, layout=False):
         try:
             if self.exe:
-                cmd = [self.exe, "-l", "10", "-q"] + (["-layout"] if layout else []) + [str(path), "-"]
+                cmd = [self.exe, "-q"] + (["-layout"] if layout else []) + [str(path), "-"]              # every page: the Parameters block can be late in a long report
                 r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 return r.stdout.decode("utf-8", "replace")
             reader = self.pypdf.PdfReader(str(path))
-            return "\n".join((pg.extract_text() or "") for pg in reader.pages[:10])
+            return "\n".join((pg.extract_text() or "") for pg in reader.pages)
         except Exception:
             return ""
 
@@ -428,16 +440,28 @@ def check_summary(coil, ds, coils, dates, available, xml=None):
     return "; ".join(bits), bad
 
 
+def build_archive(args):
+    """The archives named on the command line, checked: the folder must exist and must hold what the program reads. None if no archive was given."""
+    if args.old_archive and not Path(args.old_archive).is_dir():
+        die("%s is not a folder (the old archive should hold 32CH/ and 64CH/)" % args.old_archive)
+    archive = Archive(args.qa_root, args.series, args.old_archive) if (args.qa_root or args.old_archive) else None
+    if args.qa_root and not (archive.new_by_cd or archive.new_folders):
+        die("no results found in %s (expected dbic-qa/32CH/<date>/results/boldp2/*_32ch.pdf, as in pack-up-plots)" % args.qa_root)
+    if args.old_archive and not (archive.old_by_cd or archive.old_folders):
+        die("nothing found in %s (expected 32CH/<MMDDYYYY>/%s/result/*.pdf)" % (args.old_archive, args.series))
+    return archive
+
+
 def scandate_report(args, root, base):
     """The scan date in each report on the website against the date in its name: from the PDF's text and, if the archives are given, from the summaryQA.xml of the same run."""
     pdftext = PdfText()
-    archive = Archive(args.qa_root, args.series, args.old_archive) if (args.qa_root or args.old_archive) else None
+    archive = build_archive(args)
     if not pdftext.available and archive is None:
         die("--scandate-report needs pdftotext (poppler-utils) or the Python package pypdf (or the archives with their summaryQA.xml files: --qa-root, --old-archive)")
     rows, skipped = [], []
     for p in sorted(base.rglob("*.pdf")):
         rel = str(p.relative_to(root)).replace("\\", "/")
-        m = CANON_RX.match(p.name)
+        m = canon_name(p.name)
         if not m:
             skipped.append(rel)
             continue
@@ -451,7 +475,7 @@ def scandate_report(args, root, base):
         st_x, det_x = scandate_status(ds, xdates)
         status = "differs" if "differs" in (st_p, st_x) else ("ok" if "ok" in (st_p, st_x) else "none")
         detail = det_p if archive is None else "; ".join(x_ for x_ in (("PDF " + det_p) if st_p == "differs" else "", ("XML " + det_x) if st_x == "differs" else "") if x_)
-        rows.append((rel, ds, sorted(dates), sorted(xdates), status, detail, st_p, st_x))
+        rows.append((rel, ds, sorted(dates), sorted(xdates), status, detail, st_p, st_x, m.group(4)))
     n = len(rows)
     found = sum(1 for r in rows if r[2] or r[3])
     same = sum(1 for r in rows if r[4] == "ok")
@@ -466,10 +490,17 @@ def scandate_report(args, root, base):
         print("  %d file(s) do not have the canonical name and were not checked (run %s first)." % (len(skipped), PROG))
     if diff:
         print("  DIFFERENT:")
+        site_keys = {(r[8], r[1]) for r in rows if r[8]}
         for r in diff:
-            print("      %s: %s" % (r[0], r[5]))
+            notes = []
+            for d2 in sorted((set(r[2]) | set(r[3])) - {r[1]}):
+                if (r[8], d2) in site_keys:
+                    notes.append("the website also has the report dated %s, so this scan may be reported twice" % d2)
+                elif archive is not None and r[8] and ((r[8], d2) in archive.new_folders or (r[8], d2) in archive.old_folders):
+                    notes.append("the dated folder %sCH/%s has no report on the website: this report may be that run, filed under another date" % (r[8], d2))
+            print("      %s: %s%s" % (r[0], r[5], ("\n          (%s)" % "; ".join(notes)) if notes else ""))
     if none:
-        print("  none found in %d report(s)%s:" % (len(none), "" if args.all else " (first 12)"))
+        print("  none found in %d report(s)%s:" % (len(none), "" if (args.all or len(none) <= 12) else " (first 12)"))
         for r in (none if args.all else none[:12]):
             print("      " + r[0])
         if not found:
@@ -482,6 +513,110 @@ def scandate_report(args, root, base):
                 w.writerow([r[0], r[1], " ".join(r[2]), " ".join(r[3]), r[4], r[5]])
         print("Wrote %s." % args.scandates_out)
     return 1 if diff else 0
+
+
+INVENTORY_COLUMNS = ["file", "where", "coil", "date", "flags", "pdf_scandate", "xml_scandate", "pdf_coil_text", "xml_coil", "folder_in", "archive_copy", "archive_pdf", "xml", "folder", "size", "detail", "decision", "notes"]
+
+
+def inventory(args, root, base):
+    """One table of every report: the ones on the website and (with the archives) the results that are only in the archives, with the date and coil that each source
+    records (the PDF's own text, the summaryQA.xml of the run), the matching archive folder and copy, and flags for everything that does not fit."""
+    pdftext = PdfText()
+    archive = build_archive(args)
+    if not pdftext.available and archive is None:
+        die("--inventory-out needs pdftotext (or pypdf) and/or the archives (--qa-root, --old-archive)")
+    web = []
+    for p in sorted(base.rglob("*.pdf")):
+        web.append((p, str(p.relative_to(root)).replace("\\", "/"), canon_name(p.name)))
+    site_cd = {(m.group(4), m.group(1) + m.group(2) + m.group(3)) for _, _, m in web if m and m.group(4)}
+    site64 = sorted(d for c, d in site_cd if c == "64")
+    rows = []
+
+    def facts(path, coil, ds, xml_list, where, rel, folder, folder_in, archive_pdfs, copy, extra):
+        coils, dates = pdftext.info(path) if (pdftext.available and path is not None) else (None, set())
+        xdates = set().union(*[x[2]["dates"] for x in xml_list]) if xml_list else set()          # xml_list holds (layout, path, info)
+        xcoil = next((x[2]["coil"] for x in xml_list if x[2]["coil"]), None)
+        flags = list(extra)
+        detail = ""
+        if coil and ds:
+            st_p, _ = scandate_status(ds, dates)
+            st_x, _ = scandate_status(ds, xdates)
+            if st_p == "differs":
+                flags.append("PDF_SCANDATE_DIFFERS")
+            if st_x == "differs":
+                flags.append("XML_SCANDATE_DIFFERS")
+            if st_p == "none" and st_x == "none":
+                flags.append("NO_SCANDATE")
+            if coils and coil not in coils:
+                flags.append("PDF_COIL_TEXT")
+            if xcoil and xcoil != coil:
+                flags.append("XML_COIL")
+            for d2 in sorted((set(dates) | set(xdates)) - {ds}):                      # where does the other date point?
+                if (coil, d2) in site_cd:
+                    flags.append("SAME_SCAN_AS_%s" % d2)
+                elif archive is not None and ((coil, d2) in archive.new_folders or (coil, d2) in archive.old_folders):
+                    flags.append("FOLDER_%s_HAS_NO_REPORT" % d2)
+            detail, _ = check_summary(coil, ds, coils, dates, pdftext.available, {"dates": xdates, "coil": xcoil} if xml_list else None)
+        rows.append({"file": rel, "where": where, "coil": coil or "", "date": ds or "", "flags": ";".join(flags), "pdf_scandate": " ".join(sorted(dates)),
+                     "xml_scandate": " ".join(sorted(xdates)), "pdf_coil_text": "/".join(sorted(coils)) if coils else "", "xml_coil": xcoil or "", "folder_in": folder_in,
+                     "archive_copy": copy, "archive_pdf": " ".join(archive.rel(q) for q in archive_pdfs) if archive else "", "xml": " ".join(archive.rel(x[1]) for x in xml_list) if (xml_list and archive) else "",
+                     "folder": archive.rel(folder) if (archive and folder) else "", "size": Path(path).stat().st_size if path is not None else "", "detail": detail, "decision": "", "notes": ""})
+
+    for p, rel, m in web:                                                       # the reports on the website
+        if not m or not m.group(4):
+            facts(p, None, None, [], "website", rel, None, "", [], "", ["NOT_CANONICAL" if not m else "NO_COIL_IN_NAME"])
+            continue
+        coil, ds = m.group(4), m.group(1) + m.group(2) + m.group(3)
+        key = (coil, ds)
+        extra, xml_list, copies, copy, folder, fin = [], [], [], "", None, ""
+        if archive is not None:
+            n_, o_ = key in archive.new_folders, key in archive.old_folders
+            fin = "both" if (n_ and o_) else ("current" if n_ else ("old archive" if o_ else "none"))
+            folder = archive.folders.get(key)
+            xml_list = archive.xml_for(key)
+            copies = archive.by_cd.get(key, [])
+            if fin == "none" and key not in archive.by_cd:
+                extra.append("NO_FOLDER")
+            if copies:
+                h_ = sha(p)
+                copy = "identical" if any(sha(q) == h_ for q in copies) else "different"
+                if copy == "different":
+                    extra.append("DIFFERENT_FROM_ARCHIVE")
+            else:
+                copy = "none"
+        facts(p, coil, ds, xml_list, "website", rel, folder, fin, copies, copy, extra)
+    if archive is not None:                                                     # the results that the archives have and the website lacks
+        runs = set(archive.folders) | set(archive.by_cd)
+        for key in sorted((runs - site_cd), key=lambda k: (k[1], k[0])):
+            pdfs = archive.by_cd.get(key, [])
+            if not pdfs:
+                continue
+            coil, ds = key
+            for q in pdfs:
+                extra = []
+                if coil == "64" and site64 and ds < site64[0]:
+                    extra.append("EARLY_64CH")
+                if archive.pick(key) is None:
+                    extra.append("AMBIGUOUS_ARCHIVE")                           # more than one result PDF in one archive: which one is right?
+                elif len(pdfs) > 1:
+                    extra.append("BOTH_ARCHIVES")                               # one result in each archive (the current one is preferred when adding)
+                if any(x[1] == ds and x[0] != coil for x in archive.by_hash.get(sha(q), [])):
+                    extra.append("IDENTICAL_TO_OTHER_COIL")
+                n_, o_ = key in archive.new_folders, key in archive.old_folders
+                facts(q, coil, ds, [("current" if archive.src.get(str(q)) == "new" else "old archive", q.parent / XML_NAME, x) for x in [xml_beside(q)] if x], "archive only (%s)" % ("current" if archive.src.get(str(q)) == "new" else "old archive"), archive.rel(q), archive.folders.get(key),
+                      "both" if (n_ and o_) else ("current" if n_ else "old archive"), [q], "", extra)
+    rows.sort(key=lambda r: (r["date"], r["coil"], r["where"], r["file"]))
+    with io.open(args.inventory_out, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, INVENTORY_COLUMNS, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    flagged = [r for r in rows if r["flags"]]
+    counts = Counter(re.sub(r"\d{8}", "<date>", f) for r in flagged for f in r["flags"].split(";"))
+    print("Wrote %d row(s) to %s: %d on the website, %d only in the archives; %d with at least one flag." % (len(rows), args.inventory_out, sum(1 for r in rows if r["where"] == "website"), sum(1 for r in rows if r["where"].startswith("archive")), len(flagged)))
+    if counts:
+        print("Flags: " + ", ".join("%s %d" % (k, v) for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))))
+    print("Open it in a spreadsheet and filter the flags column; the decision and notes columns are yours.")
+    return 0
 
 
 def archive_xml_report(args, archive):
@@ -703,6 +838,7 @@ def main(argv=None):
     ap.add_argument("--candidates-in", metavar="FILE", help="add the reports marked include=yes in a reviewed list (the file --candidates-out wrote) to the website folder, after checking each one's scan date and coil; preview unless --apply")
     ap.add_argument("--allow-mismatch", action="store_true", help="with --candidates-in, also add a report whose scan date or coil text disagrees with the date and coil it will be filed under")
     ap.add_argument("--scandate-report", action="store_true", help="compare the scan date inside every report on the website with the date in its file name (needs pdftotext or pypdf); changes nothing")
+    ap.add_argument("--inventory-out", metavar="FILE", help="write one table of every report (on the website, and with the archives also the results that are only in them) with the date and coil each source records, the matching archive folder and copy, and flags for everything that does not fit; changes nothing")
     ap.add_argument("--check-archive-xml", action="store_true", help="compare every dated folder's name with the scan date and head coil in its own summaryQA.xml (an integrity check of the processing folders; needs --qa-root and/or --old-archive); changes nothing")
     ap.add_argument("--scandates-out", metavar="FILE", help="with --scandate-report, also write every report's result to a CSV file")
     ap.add_argument("--all", action="store_true", help="list every file, not only the changes and the problems")
@@ -736,6 +872,8 @@ def _run(args):
         die("%s is not a folder (run this from the website repository, or give --repo)" % base)
     if args.candidates_in:
         return add_candidates(args, root)
+    if args.inventory_out:
+        return inventory(args, root, base)
     if args.scandate_report:
         return scandate_report(args, root, base)
     files = sorted(str(p.relative_to(root)).replace("\\", "/") for p in base.rglob("*") if p.is_file() and p.suffix.lower() == ".pdf")
@@ -763,13 +901,7 @@ def _run(args):
         if not pdftext.available:
             print("note: --read-pdfs needs pdftotext (poppler-utils) or the Python package pypdf; neither was found, so the PDF text is not read")
             pdftext = None
-    if args.old_archive and not Path(args.old_archive).is_dir():
-        die("%s is not a folder (the old archive should hold 32CH/ and 64CH/)" % args.old_archive)
-    archive = Archive(args.qa_root, args.series, args.old_archive) if (args.qa_root or args.old_archive) else None
-    if args.qa_root and not (archive.new_by_cd or archive.new_folders):
-        die("no results found in %s (expected dbic-qa/32CH/<date>/results/boldp2/*_32ch.pdf, as in pack-up-plots)" % args.qa_root)
-    if args.old_archive and not (archive.old_by_cd or archive.old_folders):
-        die("nothing found in %s (expected 32CH/<MMDDYYYY>/%s/result/*.pdf)" % (args.old_archive, args.series))
+    archive = build_archive(args)
     if args.check_archive_xml:
         if archive is None:
             die("--check-archive-xml needs --qa-root and/or --old-archive")
