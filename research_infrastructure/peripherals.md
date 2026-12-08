@@ -99,7 +99,7 @@ Frequency response equalization is achieved by pre-filtering stored digital stim
 Audio stimulus is connected to stimulus computer via 2.5mm jack. External speakers are available in the control room to allow monitoring of the audio stimulus.
 
 - [Sensimetric Model S14 website](https://www.sens.com/products/model-s14/)
-- [DBIC userguide - Sensimetrics Model S14](../assets/dbic/docs/userguides/sop_sensimetrics_9142023.pdf)
+- [DBIC userguide - Sensimetrics Model S14](../assets/dbic/docs/userguides/sop_sensimetrics.pdf)
 
 <a id="responsedevices"></a>
 
