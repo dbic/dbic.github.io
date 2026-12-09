@@ -53,11 +53,9 @@ The DICOM files contain reconstructed MRI images obtained directly from the Siem
 
 ### Archiving of older DICOM data {#dicomarchive}
 
-DBIC is archiving its MRI data on an off-site platform, the [Open Storage Network](https://www.openstoragenetwork.org/) (OSN), a consortium for long-term storage of scientific data. DBIC's archive is hosted on an OSN node at the [Massachusetts Green High Performance Computing Center](https://www.mghpcc.org/) (MGHPCC). All scans are still sent to DartFS and stored there, so this does not change where your data are or how you reach them: OSN is an additional layer of backup and security. It is long-term cold storage only, so continue to analyze data on DartFS and/or your CPHS-approved servers as usual.
+DBIC is archiving MRI data on an off-site platform, the [Open Storage Network](https://www.openstoragenetwork.org/) (OSN), a consortium for long-term storage of scientific data that Dartmouth is a member of. DBIC's archive is hosted on an OSN node at the [Massachusetts Green High Performance Computing Center](https://www.mghpcc.org/) (MGHPCC). All scans are still stored primarily on DartFS, so this does not change where you find them, though the archiving process does replace older scan folders with zip archives. OSN archives also includes all available data from the previous Philips scanner. 
 
-The archiving applies to older scan data from the current scanner and also to data from the previous Philips scanner (coverage of the Philips data may be incomplete). It began with the oldest scans and is working toward the present. The aim is that older scans are fully archived, and that new scans get the first part of the process (the `.7z` and `.json` files described below) soon after they are acquired.
-
-For an archived scan, each DICOM series is compressed into its own `.7z` file (7-Zip format), kept in a new folder named `YYYY_MM_DD_<accession>` inside the accession's folder. The archives have the same access permissions as the original files, and archiving by series means you can unzip only the part you need. Nothing is removed until it has been checked: each archive is tested for integrity, and its file count is compared with the original series folder, before the original DICOM files are deleted. For older scans the original series folders are replaced by the archives. For recent scans the originals will stay on DartFS for a time for convenience; after that only the archives are kept, which saves substantial space and makes old, rarely used files easier to manage.
+For an archived scan, each DICOM series is compressed into its own `.7z` file (7-Zip format), kept in a new folder named `YYYY_MM_DD_<accession>` inside the accession's folder. The archives have the same access permissions as the original files, and archiving by series means you can unzip only the part you need. Recent DICOMs can be found on DartFS for convenience, but after that period only 7z archives are kept, which saves substantial space.
 
 For example, the study recorded on Jul 4, 2019, with accession number A00001234, once archived looks like this under `DICOM/2019/07/04/`:
 
@@ -70,9 +68,9 @@ A00001234/
     └── 002-func_task-rest.json
 ```
 
-Each series also has a `.json` file next to its archive. It holds the DICOM header information of a sample file from the series, in the DICOM JSON format ([DICOM Standard Part 18, Appendix F](https://dicom.nema.org/medical/dicom/current/output/html/part18.html#chapter_F)), so acquisition parameters can be read without unzipping anything.
+Each series has a `.json` file next to its archive that holds the DICOM header information of a sample file from the series, in the DICOM JSON format ([DICOM Standard Part 18, Appendix F](https://dicom.nema.org/medical/dicom/current/output/html/part18.html#chapter_F)), so acquisition parameters can be read without unzipping.
 
-To use a series, unzip its `.7z` file with 7-Zip. DBIC maintains a current standalone copy of the `7zz` program at `/dartfs/rc/lab/D/DBIC/DBIC/code/bin/7zz`, used like this: `7zz x 001-anat-scout.7z`. A `7z` command provided by the operating system may also be available, but it is often an older version. If you have questions about archiving, contact [Jamie Ford](mailto:james.c.ford@dartmouth.edu?subject=DBIC%20data%20archive).
+To use a series, unzip its `.7z` file with 7-Zip. DBIC maintains a copy of the current `7zz` program at `/dartfs/rc/lab/D/DBIC/DBIC/code/bin/7zz`, used like this: `7zz x 001-anat-scout.7z`. (Note: a `7z` command provided by an operating system, if available, is an older 7-zip version and should be used cautiously.) If you have questions about archiving, contact [Jamie Ford](mailto:james.c.ford@dartmouth.edu?subject=DBIC%20data%20archive).
 
 <a id="bidsstorage"></a>
 
