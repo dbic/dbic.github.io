@@ -139,7 +139,7 @@ The opto-electronic interface receives optical signals from the handheld devices
 For recording verbal responses from participants during fMRI scanning, the DBIC offers the [Optoacoustics FOMRI III microphone.](https://www.optoacoustics.com/medical/fomri-iii/features)
 
 - [Optoacoustics website](https://www.optoacoustics.com/medical/fomri-iii/features)
-- [DBIC Optoacoustics user guide](../assets/dbic/docs/userguides/sop_optoacoustics_09142023.pdf)
+- [DBIC Optoacoustics user guide](../assets/dbic/docs/userguides/sop_optoacoustics.pdf)
 
 <a id="eyetracking"></a>
 
