@@ -30,7 +30,7 @@ operator-training-page,MRI operator training,Training materials,/policies/operat
 mruser-manual,MRUSER training manual,Training materials,/assets/dbic/docs/policies/mrusermanual_06112026.pdf,,2026-06-11,,,Date read from the file name.
 redcap-guide,REDCap participant registration guide,Training materials,/assets/dbic/docs/policies/jedicap.pdf,,,,,File is named jedicap.pdf. Consider a clearer name.
 logbook-template,DBIC logbook template,Training materials,/assets/dbic/docs/policies/logbooktemplate.jpg,,,,,An image file; consider providing a PDF or text version.
-projector-guide,Projector user guide,Equipment user guides,/assets/dbic/docs/userguides/sop_projector_09132023.pdf,,2023-09-13,,,Date read from the file name.
+projector-guide,Projector user guide,Equipment user guides,/assets/dbic/docs/userguides/sop_projector.pdf,,2026-12-08,,,Date read from the file name.
 projector-guide-in-bore,Projector guide: in-bore (eye-tracker) screen,Equipment user guides,/assets/dbic/docs/userguides/sop_projector.pdf,,,,,Undated; the Peripherals page links it alongside the 2023 guide. Confirm whether both are needed.
 mrifocus-manufacturer,MRIFocus: manufacturer user manual,Equipment user guides,/assets/dbic/docs/userguides/mrifocus_manufacturer_userguide.pdf,,,,,
 mrifocus-dbic,MRIFocus kit: DBIC user guide,Equipment user guides,/assets/dbic/docs/userguides/userguide_mrifocus.pdf,,,,,
