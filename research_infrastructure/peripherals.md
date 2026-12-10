@@ -153,7 +153,7 @@ The DBIC uses the [SR Research Eyelink 1000 Plus](https://www.sr-research.com/fm
 
 - [Installation guide for the EyeLink Developers Kit - macOS](../assets/dbic/docs/userguides/installationguide_eyelink_developerskit_macos.pdf)
 - [Installation guide for the EyeLink Developers Kit - Windows](../assets/dbic/docs/userguides/installationguide_eyelink_developerskit_windows.pdf)
-- [Eyelink user guide](../assets/dbic/docs/userguides/sop_eyelink_09142023.pdf)
+- [Eyelink user guide](../assets/dbic/docs/userguides/sop_eyelink.pdf)
 
 <a id="physio"></a>
 
