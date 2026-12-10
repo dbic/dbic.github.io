@@ -40,7 +40,7 @@ optoacoustics-fomri,Optoacoustics FOMRI III microphone: user guide,Equipment use
 eyelink-guide,EyeLink 1000 Plus: user guide,Equipment user guides,/assets/dbic/docs/userguides/sop_eyelink.pdf,,2026-12-08,,,Date read from the file name.
 eyelink-macos,EyeLink Developers Kit installation: macOS,Equipment user guides,/assets/dbic/docs/userguides/installationguide_eyelink_developerskit_macos.pdf,,,,,
 eyelink-windows,EyeLink Developers Kit installation: Windows,Equipment user guides,/assets/dbic/docs/userguides/installationguide_eyelink_developerskit_windows.pdf,,,,,
-biopac-guide,BIOPAC MP160: user guide,Equipment user guides,/assets/dbic/docs/userguides/biopac_userguide_091323.pdf,,2023-09-13,,,Date read from the file name.
+biopac-guide,BIOPAC MP160: user guide,Equipment user guides,/assets/dbic/docs/userguides/sop_biopac.pdf,,2026-12-08,,,Date read from the file name.
 sequence-bold,BOLD acquisition settings,Sequence protocols,/assets/dbic/docs/sequences/bold_acquisition.pdf,,,,,
 sequence-diffusion,Diffusion acquisition settings,Sequence protocols,/assets/dbic/docs/sequences/dwi_acquisiton.pdf,,,,,The file name contains a typo (acquisiton). Rename it and update this row.
 sequence-multiecho,Multi-echo fMRI settings,Sequence protocols,/assets/dbic/docs/sequences/multiechofmri.pdf,,,,,
