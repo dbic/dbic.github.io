@@ -112,7 +112,7 @@ Audio stimulus is connected to stimulus computer via 2.5mm jack. External speake
 The opto-electronic interface receives optical signals from the handheld devices in the MR suite and converts them into electronic signals for the computer.  The [932](https://www.curdes.com/fiu-932b.html) is standards-based: the outputs are not designed to be used with a specific program or hardware platform, but are instead designed to work with everything. This interface provides complete USB, Serial, and Parallel outputs.
 
 - [Current Designs website](https://www.curdes.com/mainforp/interfaces/fiu-932b.html)
-- [DBIC user guide - Current Designs 932](../assets/dbic/docs/userguides/sop_curdes_9132023.pdf)
+- [DBIC user guide - Current Designs 932](../assets/dbic/docs/userguides/sop_curdes.pdf)
 
 ### 4-button bimanual
 
