@@ -25,7 +25,7 @@ related:
 Biomedical Informatics Research Network (fBIRN) are generated on
 [weekly basis](#weeklyQA) to monitor stability of the scanner. These
 scans run a standardized fMRI protocol executed on an [agar
-phantom](#phantom) using the DBIC's 32- and (since 2018) 64-channel
+phantom](#phantom) using the DBIC's 32- and (since 2019) 64-channel
 [head coils](coils.md). Details of the FBIRN protocol can be found on the [NITRC fBIRN project page](https://www.nitrc.org/projects/fbirn) and in the references
 below. Longitudinal results for mean ghost percentage, signal-to-fluctuation-noise ratio (SFNR) and signal-to-noise ratio (SNR) are updated here weekly. Abnormalities in any of the metrics may
 indicate instability of some hardware component, and such
